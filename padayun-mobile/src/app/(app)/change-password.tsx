@@ -12,6 +12,8 @@ import {
 } from '@/components/pad/auth-screen';
 import { useProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
+import { authClient } from '@/lib/auth';
+import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
 
 type Field = 'current' | 'next' | 'confirm';
@@ -20,9 +22,9 @@ type Field = 'current' | 'next' | 'confirm';
  * Change password from Account, for someone who knows their current one.
  * Forgetting it routes to the emailed-code reset instead.
  *
- * Static build: any current password is accepted. With Better Auth this is
- * `changePassword({ currentPassword, newPassword, revokeOtherSessions })`, and a
- * wrong current password comes back as an error on that field.
+ * A wrong current password comes back as an error on that field. With "Log out
+ * other devices" on, the server ends every other session and gives this phone
+ * a fresh one, so it stays signed in.
  */
 export default function ChangePassword() {
   const p = usePalette();
@@ -33,11 +35,17 @@ export default function ChangePassword() {
   const [submitted, setSubmitted] = useState(false);
   const [logOutOthers, setLogOutOthers] = useState(true);
   const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  /** The server's answer: on the current-password field when that's what was wrong, else under the form. */
+  const [failure, setFailure] = useState<{ field?: Field; text: string } | null>(null);
 
   const nextRef = useRef<TextInputHandle>(null);
   const confirmRef = useRef<TextInputHandle>(null);
 
-  const set = (field: Field) => (text: string) => setValues((v) => ({ ...v, [field]: text }));
+  const set = (field: Field) => (text: string) => {
+    setValues((v) => ({ ...v, [field]: text }));
+    setFailure(null);
+  };
   const blur = (field: Field) => () => setTouched((t) => ({ ...t, [field]: true }));
 
   const differs = values.next.length > 0 && values.next !== values.current;
@@ -48,12 +56,29 @@ export default function ChangePassword() {
   if (!values.confirm) errors.confirm = 'Type your new password again.';
   else if (values.confirm !== values.next) errors.confirm = 'Passwords don’t match.';
 
-  const shown = (field: Field) => (submitted || touched[field] ? errors[field] : undefined);
+  const shown = (field: Field) =>
+    (submitted || touched[field] ? errors[field] : undefined) ??
+    (failure?.field === field ? failure.text : undefined);
   const valid = Object.keys(errors).length === 0;
 
-  const submit = () => {
+  const submit = async () => {
     setSubmitted(true);
-    if (valid) setDone(true);
+    if (!valid || busy) return;
+    setBusy(true);
+    setFailure(null);
+    const error = await attempt(() =>
+      authClient.changePassword({
+        currentPassword: values.current,
+        newPassword: values.next,
+        revokeOtherSessions: logOutOthers,
+      }),
+    );
+    setBusy(false);
+    if (error) {
+      setFailure({ field: error.code === 'INVALID_PASSWORD' ? 'current' : undefined, text: authMessage(error) });
+      return;
+    }
+    setDone(true);
   };
 
   return (
@@ -64,7 +89,7 @@ export default function ChangePassword() {
           done ? (
             <PrimaryButton label="Back to account" onPress={() => goBack('/account')} />
           ) : (
-            <PrimaryButton label="Update password" onPress={submit} />
+            <PrimaryButton label={busy ? 'Updating…' : 'Update password'} disabled={busy} onPress={submit} />
           )
         }
         contentStyle={{ paddingHorizontal: 22, paddingTop: 8 }}>
@@ -178,6 +203,10 @@ export default function ChangePassword() {
             {submitted && !valid ? (
               <Txt size={13} color={p.flare} accessibilityLiveRegion="polite" style={{ paddingHorizontal: 6 }}>
                 Check the fields marked above.
+              </Txt>
+            ) : failure && !failure.field ? (
+              <Txt size={13} lh={18} color={p.flare} accessibilityLiveRegion="polite" style={{ paddingHorizontal: 6 }}>
+                {failure.text}
               </Txt>
             ) : null}
           </View>

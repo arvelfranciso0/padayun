@@ -23,6 +23,10 @@ const WORDS: Record<string, string> = {
   INVALID_OTP: 'That code isn’t right. Check the latest email and try again.',
   OTP_EXPIRED: 'That code has expired. Ask for a new one below.',
   TOO_MANY_ATTEMPTS: 'That code has had too many tries. Ask for a new one below.',
+  // Change password and delete account: the current password didn't match.
+  INVALID_PASSWORD: 'That isn’t your current password. Check it, or reset it by email.',
+  // Changing email or password, or deleting, needs a recent login.
+  SESSION_EXPIRED: 'For your safety, log in again before changing this.',
 };
 
 export const OFFLINE = 'We can’t reach Padayon right now. Check your connection and try again.';

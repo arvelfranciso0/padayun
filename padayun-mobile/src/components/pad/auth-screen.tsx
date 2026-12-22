@@ -21,8 +21,8 @@ import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
 import { holdPassword } from '@/lib/held-password';
 
-import { Card, Divider, Kicker, Logo, Rise, Txt } from './base';
-import { GhostButton, PrimaryButton } from './controls';
+import { Card, Kicker, Logo, Rise, Txt } from './base';
+import { PrimaryButton } from './controls';
 import { Icon, type IconName } from './icon';
 import { useAutoFocus } from './use-auto-focus';
 
@@ -324,12 +324,7 @@ export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
                 style={{ marginTop: 5 }}
               />
 
-              <Divider label="or" />
-
-              <View style={{ flexDirection: 'row', gap: 11 }}>
-                <GhostButton label="Google" />
-                <GhostButton label="Apple" />
-              </View>
+              {/* Google and Apple buttons, with an "or" divider, return once the backend offers them. */}
 
               <View style={{ flex: 1, minHeight: 12 }} />
 

@@ -12,21 +12,21 @@ export type Profile = {
 };
 
 /**
- * Edits made on Edit profile and the change-email screen, laid over the
- * signed-in user for this session only. Those screens aren't wired to the
- * backend yet (`updateUser` / `changeEmail` come with the account flows), so
- * an edit shows at once on Account and Home but isn't saved. The photo never
- * leaves the phone.
+ * What's kept on this phone only, laid over the signed-in user: the photo,
+ * which never leaves the phone. Names and email live on the account (Edit
+ * profile and Change email save them there). For now the photo is kept in
+ * memory only, so it's gone after the app restarts.
  *
  * The edits carry the id of the user who made them and are shown only to
  * that user. A session can end without a tap on Log out (expired, or a
  * password reset logs out everywhere), so clearing on logout alone could let
  * the next person to sign in on this phone see them.
  */
-type Edits = { owner: string | null; patch: Partial<Profile> };
+type LocalOnly = Pick<Profile, 'photo'>;
+type Edits = { owner: string | null; patch: Partial<LocalOnly> };
 const edits = createStore<Edits>({ owner: null, patch: {} });
 
-/** The signed-in profile: Better Auth's session user, plus this user's unsaved edits. */
+/** The signed-in profile: Better Auth's session user, plus what this phone keeps for them. */
 export function useProfile(): Profile {
   const { data } = authClient.useSession();
   const local = edits.use();
@@ -48,7 +48,7 @@ export function useUpdateProfile() {
   const { data } = authClient.useSession();
   const owner = data?.user.id ?? null;
 
-  return (patch: Partial<Profile>) => {
+  return (patch: Partial<LocalOnly>) => {
     if (!owner) return;
     const current = edits.get();
     edits.set({ owner, patch: current.owner === owner ? { ...current.patch, ...patch } : patch });

@@ -5,7 +5,6 @@ import { KeyboardAvoidingView, Platform, Pressable, View } from 'react-native';
 import { Header, PageScreen, PrimaryButton, Txt } from '@/components/pad';
 import { AuthField, AuthIntro, Check, PASSWORD_RULES } from '@/components/pad/auth-screen';
 import { CODE_LENGTH, CodeInput, useResendTimer, type CodeInputHandle } from '@/components/pad/code-input';
-import { useUpdateProfile } from '@/data/profile';
 import { useAfterSignIn } from '@/hooks/use-after-sign-in';
 import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
@@ -17,13 +16,9 @@ import { goBack } from '@/lib/navigation';
 const SPENT = new Set(['OTP_EXPIRED', 'TOO_MANY_ATTEMPTS']);
 
 /**
- * Email verification, for two purposes:
- * - `signup` (default): confirm the address a new account signed up with,
- *   which also signs in. Reached from sign-up, or from login with an
- *   unverified email (`from=login`).
- * - `email`: confirm a new address from Edit profile. Not wired to the
- *   backend yet (that's `changeEmail`, with the account flows): any six digits
- *   switch the profile to it for this session.
+ * Email verification: confirm the address a new account signed up with, which
+ * also signs in. Reached from sign-up, or from login with an unverified email
+ * (`from=login`). Changing the email of an account is Change email's job.
  *
  * padayun-backend needs the password with the code (whoever proves the email
  * chooses the password). It comes from the screen before, held in memory; if
@@ -31,16 +26,10 @@ const SPENT = new Set(['OTP_EXPIRED', 'TOO_MANY_ATTEMPTS']);
  */
 export default function Verify() {
   const p = usePalette();
-  const { email, purpose, from } = useLocalSearchParams<{
-    email?: string;
-    purpose?: 'signup' | 'email';
-    from?: 'login';
-  }>();
-  const changingEmail = purpose === 'email';
+  const { email, from } = useLocalSearchParams<{ email?: string; from?: 'login' }>();
   const inputRef = useRef<CodeInputHandle>(null);
   const goIn = useAfterSignIn();
 
-  const updateProfile = useUpdateProfile();
   const [held] = useState(() => heldPasswordFor(email));
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -49,7 +38,7 @@ export default function Verify() {
   const [failure, setFailure] = useState<string | null>(null);
   const timer = useResendTimer();
 
-  const needsPassword = !changingEmail && !held;
+  const needsPassword = !held;
   const passwordOk = !needsPassword || PASSWORD_RULES.every((r) => r.test(password));
   const complete = code.length === CODE_LENGTH && passwordOk && !!email;
 
@@ -60,12 +49,6 @@ export default function Verify() {
 
   const verify = async () => {
     if (!complete || busy) return;
-    if (changingEmail) {
-      updateProfile({ email });
-      // Close both the code screen and Edit profile: the change is done.
-      router.dismissTo('/account');
-      return;
-    }
 
     setBusy(true);
     setFailure(null);
@@ -85,18 +68,14 @@ export default function Verify() {
   };
 
   // Fixing a typo goes back to wherever the address was typed.
-  const changeEmail = () =>
-    changingEmail ? goBack('/edit-profile') : router.replace(from === 'login' ? '/login' : '/signup');
+  const changeEmail = () => router.replace(from === 'login' ? '/login' : '/signup');
 
   const resend = async () => {
     setCode('');
     setFailure(null);
     timer.restart();
     inputRef.current?.focus();
-    if (changingEmail || !email) {
-      setResent(true);
-      return;
-    }
+    if (!email) return;
     const error = await attempt(() => authClient.emailOtp.sendVerificationOtp({ email, type: 'email-verification' }));
     if (error) {
       setFailure(authMessage(error));
@@ -111,18 +90,13 @@ export default function Verify() {
       ? `Enter the ${CODE_LENGTH}-digit code`
       : !passwordOk
         ? 'Enter your password'
-        : changingEmail
-          ? 'Confirm email'
-          : 'Verify and continue';
+        : 'Verify and continue';
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <PageScreen
         header={
-          <Header
-            title={changingEmail ? 'Confirm new email' : 'Verify your email'}
-            onBack={() => goBack(changingEmail ? '/edit-profile' : from === 'login' ? '/login' : '/signup')}
-          />
+          <Header title="Verify your email" onBack={() => goBack(from === 'login' ? '/login' : '/signup')} />
         }
         footer={<PrimaryButton label={cta} disabled={!complete || busy} onPress={verify} />}
         contentStyle={{ paddingHorizontal: 22, gap: 26, paddingTop: 12 }}>

@@ -8,6 +8,8 @@ import { AuthField, EMAIL, type TextInputHandle } from '@/components/pad/auth-sc
 import { Radius } from '@/constants/theme';
 import { useProfile, useUpdateProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
+import { authClient } from '@/lib/auth';
+import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
 
 type Field = 'name' | 'preferredName' | 'email';
@@ -22,9 +24,10 @@ const CROP: ImagePicker.ImagePickerOptions = {
 };
 
 /**
- * Edit profile: photo, name, what Home calls you, and email. Name changes save at
- * once; a new email only takes over after a code sent to it is confirmed, so a
- * typo can never lock someone out of their account.
+ * Edit profile: photo, name, what Home calls you, and email. Names save to the
+ * account at once (`updateUser`). The photo stays on this phone. A new email
+ * goes through Change email, and only takes over once a code sent to it is
+ * confirmed, so a typo can never lock someone out of their account.
  */
 export default function EditProfile() {
   const p = usePalette();
@@ -40,11 +43,16 @@ export default function EditProfile() {
   const [photoNote, setPhotoNote] = useState<{ text: string; settings?: boolean } | null>(null);
   const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
   const preferredRef = useRef<TextInputHandle>(null);
   const emailRef = useRef<TextInputHandle>(null);
 
-  const set = (field: Field) => (text: string) => setValues((v) => ({ ...v, [field]: text }));
+  const set = (field: Field) => (text: string) => {
+    setValues((v) => ({ ...v, [field]: text }));
+    setFailure(null);
+  };
   const blur = (field: Field) => () => setTouched((t) => ({ ...t, [field]: true }));
 
   const name = values.name.trim();
@@ -60,8 +68,8 @@ export default function EditProfile() {
   const valid = Object.keys(errors).length === 0;
 
   const emailChanged = email.toLowerCase() !== profile.email.toLowerCase();
-  const dirty =
-    name !== profile.name || preferredName !== profile.preferredName || emailChanged || photo !== profile.photo;
+  const namesChanged = name !== profile.name || preferredName !== profile.preferredName;
+  const dirty = namesChanged || emailChanged || photo !== profile.photo;
 
   const choosePhoto = async () => {
     setPhotoNote(null);
@@ -93,13 +101,23 @@ export default function EditProfile() {
     }
   };
 
-  const save = () => {
+  const save = async () => {
     setSubmitted(true);
-    if (!valid || !dirty) return;
-    updateProfile({ name, preferredName, photo });
+    if (!valid || !dirty || busy) return;
+    if (namesChanged) {
+      setBusy(true);
+      setFailure(null);
+      const error = await attempt(() => authClient.updateUser({ name, preferredName }));
+      setBusy(false);
+      if (error) {
+        setFailure(authMessage(error));
+        return;
+      }
+    }
+    updateProfile({ photo });
     if (emailChanged) {
-      // The new address is confirmed on the code screen, which then returns to Account.
-      router.push({ pathname: '/verify', params: { email, purpose: 'email' } });
+      // Two codes confirm the new address there, which then returns to Account.
+      router.push({ pathname: '/change-email', params: { email } });
     } else {
       goBack('/account');
     }
@@ -114,13 +132,13 @@ export default function EditProfile() {
     ]);
   };
 
-  const cta = !dirty ? 'No changes yet' : emailChanged ? 'Save and confirm email' : 'Save changes';
+  const cta = busy ? 'Saving…' : !dirty ? 'No changes yet' : emailChanged ? 'Save and confirm email' : 'Save changes';
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <PageScreen
         header={<Header title="Edit profile" onBack={back} />}
-        footer={<PrimaryButton label={cta} disabled={!dirty} onPress={save} />}
+        footer={<PrimaryButton label={cta} disabled={!dirty || busy} onPress={save} />}
         contentStyle={{ paddingHorizontal: 22, paddingTop: 8, gap: 24 }}>
         <View style={{ alignItems: 'center', gap: 14 }}>
           <Pressable onPress={choosePhoto} accessibilityRole="button" accessibilityLabel="Choose a profile photo">
@@ -220,7 +238,7 @@ export default function EditProfile() {
           />
           {emailChanged && !shown('email') ? (
             <Txt size={12.5} lh={18} color={p.dim} style={{ paddingHorizontal: 6, marginTop: -4 }}>
-              {`We’ll send a code to the new address to confirm it. Until then you keep signing in with ${profile.email}.`}
+              {`We’ll send a code to ${profile.email} to confirm it’s you, then one to the new address. Until then you keep signing in with ${profile.email}.`}
             </Txt>
           ) : null}
         </View>
@@ -228,6 +246,10 @@ export default function EditProfile() {
         {submitted && !valid ? (
           <Txt size={13} color={p.flare} accessibilityLiveRegion="polite" style={{ paddingHorizontal: 6 }}>
             Check the fields marked above.
+          </Txt>
+        ) : failure ? (
+          <Txt size={13} lh={18} color={p.flare} accessibilityLiveRegion="polite" style={{ paddingHorizontal: 6 }}>
+            {failure}
           </Txt>
         ) : null}
       </PageScreen>

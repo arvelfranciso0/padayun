@@ -1,12 +1,13 @@
-import { router, Stack } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { BackHandler, KeyboardAvoidingView, Linking, Platform, Pressable, View } from 'react-native';
+import { router } from 'expo-router';
+import { useState } from 'react';
+import { KeyboardAvoidingView, Linking, Platform, Pressable, View } from 'react-native';
 
-import { Card, Header, Icon, PageScreen, PrimaryButton, Rise, Txt, type IconName } from '@/components/pad';
+import { Card, Header, Icon, PageScreen, PrimaryButton, Txt, type IconName } from '@/components/pad';
 import { AuthField, AuthIntro } from '@/components/pad/auth-screen';
-import { FILES, TOPICS } from '@/data/fixtures';
-import { useProfile } from '@/data/profile';
+import { clearProfileEdits, useProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
+import { authClient } from '@/lib/auth';
+import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
 
 const STORE =
@@ -20,49 +21,38 @@ const STORE =
  * Delete account. States exactly what goes, says plainly that the store
  * subscription is not cancelled by this, and asks for the password once.
  *
- * Static build: any password deletes. With Better Auth this is
- * `deleteUser({ password })`; the server's hook must purge material blobs and
- * any Files-API objects (CLAUDE.md §6), and the app must clear its local
- * materials cache and query cache (§8d) before leaving for signup.
+ * `deleteUser({ password })` deletes the account, its sessions and its topics
+ * (the server cascades). When materials land, the server must also purge their
+ * blobs and Files-API objects (CLAUDE.md §6), and this must clear the local
+ * materials cache (§8d) before leaving.
+ *
+ * Once the account is gone the signed-in screens close, so the goodbye lives
+ * in the signed-out group (account-deleted).
  */
 export default function DeleteAccount() {
   const p = usePalette();
   const profile = useProfile();
 
   const [password, setPassword] = useState('');
-  const [deleted, setDeleted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
-  const sent = FILES.filter((f) => f.st !== 'failed').length;
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-  // Once deleted there is no account to go back to: block Android back too.
-  useEffect(() => {
-    if (!deleted) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
-    return () => sub.remove();
-  }, [deleted]);
-
-  const remove = () => {
-    if (password) setDeleted(true);
+  const remove = async () => {
+    if (!password || busy) return;
+    setBusy(true);
+    setFailure(null);
+    const error = await attempt(() => authClient.deleteUser({ password }));
+    if (error) {
+      setBusy(false);
+      setFailure(authMessage(error));
+      return;
+    }
+    clearProfileEdits();
+    // `replace`, so back can't return to a form for an account that's gone.
+    router.replace('/account-deleted');
+    // The server has already ended the session; this clears the copy on the phone.
+    void attempt(() => authClient.signOut());
   };
-
-  if (deleted) {
-    return (
-      <PageScreen
-        header={<Header title="Account deleted" />}
-        footer={<PrimaryButton label="Back to sign up" onPress={() => router.replace('/signup')} />}
-        contentStyle={{ paddingHorizontal: 22, paddingTop: 48 }}>
-        <Stack.Screen options={{ gestureEnabled: false }} />
-        <Rise>
-          <AuthIntro
-            icon="check"
-            title="Your account is gone"
-            body="Everything listed is deleted from our servers and this phone. Good luck with the deadline. Padayon lang."
-          />
-        </Rise>
-      </PageScreen>
-    );
-  }
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -70,8 +60,8 @@ export default function DeleteAccount() {
         header={<Header title="Delete account" subtitle={profile.email} onBack={() => goBack('/account')} />}
         footer={
           <PrimaryButton
-            label={password ? 'Delete my account' : 'Enter your password to continue'}
-            disabled={!password}
+            label={busy ? 'Deleting…' : password ? 'Delete my account' : 'Enter your password to continue'}
+            disabled={!password || busy}
             tone="plain"
             onPress={remove}
           />
@@ -80,8 +70,8 @@ export default function DeleteAccount() {
         <AuthIntro icon="trash" title="Delete your account?" body="This can’t be undone. Here is everything that goes with it." />
 
         <Card style={{ paddingVertical: 6, paddingHorizontal: 4 }}>
-          <Loss icon="book" text={`${plural(TOPICS.length, 'topic')}, with their plans and deadlines`} />
-          <Loss icon="file" text={`${plural(FILES.length, 'file')} on this phone, and the ${sent} sent for analysis`} />
+          <Loss icon="book" text="Every topic, with its plan and deadline" />
+          <Loss icon="file" text="Your files on this phone, and any sent for analysis" />
           <Loss icon="check" text="Every session, confidence rating and weak area" />
           <Loss icon="key" text="Your profile, photo and sign-ins" last />
         </Card>
@@ -105,7 +95,11 @@ export default function DeleteAccount() {
         <AuthField
           label="Password"
           value={password}
-          onChangeText={setPassword}
+          onChangeText={(text) => {
+            setPassword(text);
+            setFailure(null);
+          }}
+          error={failure ?? undefined}
           secret
           placeholder="Enter your password to confirm"
           autoComplete="current-password"
