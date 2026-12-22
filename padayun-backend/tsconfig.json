@@ -42,5 +42,5 @@
     "skipLibCheck": true,
     
   },
-    "include": ["src", "test", "vitest.config.ts", "drizzle.config.ts"]
+    "include": ["src", "test", "vitest.config.ts", "drizzle.config.ts", "auth.cli.ts"]
 }

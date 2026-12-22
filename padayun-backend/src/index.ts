@@ -1,10 +1,21 @@
 import { createApp } from "./app.js";
-import { env, requireDatabaseUrl } from "./config/env.js";
+import { createAuth } from "./auth/index.js";
+import { env, requireAuthSettings, requireDatabaseUrl } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
 import { logger } from "./lib/logger.js";
+import { mailerFor } from "./lib/mailer.js";
 
+// Sign-up, password reset and email changes all depend on emailed codes, so
+// check the mailer before anything else starts.
+const mailer = mailerFor(env);
+const authSettings = requireAuthSettings(env);
 const database = createDatabase(requireDatabaseUrl(env));
-const app = createApp({ checks: { database: database.ping } });
+const auth = createAuth({
+  db: database.db,
+  settings: { ...authSettings, webOrigins: env.CORS_ORIGINS },
+  mailer,
+});
+const app = createApp({ checks: { database: database.ping }, auth });
 
 const server = app.listen(env.PORT, (error) => {
   if (error) {

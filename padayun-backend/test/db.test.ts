@@ -1,33 +1,23 @@
 import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
-import { material, materialPage, section, topic } from "../src/db/schema/index.js";
+import { material, materialPage, section, topic, user } from "../src/db/schema/index.js";
+import { captureMailer, testAuth, testDatabaseUrl as url } from "./support.js";
 
 /**
- * Runs the real migrations against a real Postgres and checks the database
- * itself refuses bad data. Needs TEST_DATABASE_URL (CI provides one); skipped
- * without it, so `npm test` still works with no database around.
+ * Checks the database itself refuses bad data, against the real migrations on
+ * a real Postgres (test/global-setup.ts applies them). Needs TEST_DATABASE_URL
+ * (CI provides one); skipped without it, so `npm test` still works with no
+ * database around.
  */
-const url = process.env.TEST_DATABASE_URL;
-
 describe.skipIf(!url)("database", () => {
   let database: ReturnType<typeof createDatabase>;
 
-  beforeAll(async () => {
-    // These tests drop every table. Refuse anything that isn't clearly a test database.
-    const name = new URL(url!).pathname.slice(1);
-    if (!/test/i.test(name)) {
-      throw new Error(`TEST_DATABASE_URL must point at a database with "test" in its name, got "${name}"`);
-    }
+  beforeAll(() => {
     database = createDatabase(url!);
-    await database.db.execute(sql`drop schema if exists public cascade`);
-    await database.db.execute(sql`drop schema if exists drizzle cascade`);
-    await database.db.execute(sql`create schema public`);
-    await migrate(database.db, { migrationsFolder: "./drizzle" });
   });
 
   afterAll(async () => {
@@ -35,7 +25,9 @@ describe.skipIf(!url)("database", () => {
   });
 
   beforeEach(async () => {
-    await database.db.execute(sql`truncate topic cascade`);
+    // Clearing users clears everything they own.
+    await database.db.execute(sql`truncate "user" cascade`);
+    await database.db.insert(user).values({ id: "user_a", name: "Mika Larsen", email: "mika@uni.edu" });
   });
 
   /** The Postgres constraint a failed insert broke (drizzle wraps the pg error in `cause`). */
@@ -68,7 +60,17 @@ describe.skipIf(!url)("database", () => {
       "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
     );
 
-    expect(rows.map((r) => r.table_name)).toEqual(["material", "material_page", "section", "topic"]);
+    expect(rows.map((r) => r.table_name)).toEqual([
+      "account",
+      "material",
+      "material_page",
+      "rate_limit",
+      "section",
+      "session",
+      "topic",
+      "user",
+      "verification",
+    ]);
   });
 
   describe("topic", () => {
@@ -84,6 +86,18 @@ describe.skipIf(!url)("database", () => {
       );
 
       expect(code).toBe("23502"); // not_null_violation
+    });
+
+    it("refuses an owner who doesn't exist", async () => {
+      expect(await violation(newTopic({ userId: "nobody" }))).toBe("topic_user_id_user_id_fkey");
+    });
+
+    it("is deleted with its owner", async () => {
+      await newTopic();
+
+      await database.db.delete(user).where(eq(user.id, "user_a"));
+
+      expect(await database.db.select().from(topic)).toEqual([]);
     });
 
     it.each([5, 125, 42])("rejects %i minutes a night (10–120, in steps of 5)", async (minutes) => {
@@ -175,6 +189,7 @@ describe.skipIf(!url)("database", () => {
     const app = createApp({
       config: { CORS_ORIGINS: [], TRUST_PROXY: 0 },
       checks: { database: database.ping },
+      auth: testAuth(database.db, captureMailer().mailer),
     });
 
     const res = await request(app).get("/ready");

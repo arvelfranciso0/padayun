@@ -1,11 +1,15 @@
+import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 
+import type { Auth } from "./auth/index.js";
 import { env, type Env } from "./config/env.js";
+import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
 import healthRouter from "./routes/health.js";
+import { meRouter } from "./routes/me.js";
 import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 
 /**
@@ -14,18 +18,23 @@ import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
  *
  * Order matters:
  * 1. trust proxy, security headers, CORS, request log: they apply to everything.
- * 2. (Better Auth goes here: `app.all("/api/auth/*splat", toNodeHandler(auth))`,
- *    BEFORE express.json(), or it receives an empty body. CLAUDE.md §4.)
+ * 2. Better Auth at /api/auth/*splat, BEFORE express.json(), or it receives an
+ *    empty body (CLAUDE.md §4). clientIp runs just before it.
  * 3. JSON body parsing, then routes.
  * 4. 404, then the error handler, always last.
+ *
+ * Better Auth answers its own errors as `{ code, message }`, the shape its
+ * client expects. Every other route uses `{ error: { code, message } }`.
  */
 export function createApp({
   config = env,
   checks,
+  auth,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
   /** Dependency pings for GET /ready. Tests pass fakes. */
   checks: ReadinessChecks;
+  auth: Auth;
 }) {
   const app = express();
 
@@ -43,10 +52,13 @@ export function createApp({
   );
   app.use(requestLog);
 
+  app.all("/api/auth/*splat", clientIp, toNodeHandler(auth));
+
   app.use(express.json({ limit: "1mb" }));
 
   app.use(healthRouter);
   app.use(readyRouter(checks));
+  app.use(meRouter(auth));
 
   app.use(notFound);
   app.use(errorHandler);

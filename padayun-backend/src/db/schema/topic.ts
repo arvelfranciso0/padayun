@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import { check, date, index, integer, pgEnum, smallint, snakeCase, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
+import { user } from "./auth.js";
+
 export const topicKind = pgEnum("topic_kind", [
   "exam",
   "discussion",
@@ -21,11 +23,10 @@ export const topic = snakeCase.table(
   "topic",
   {
     id: uuid().primaryKey().defaultRandom(),
-    /**
-     * Better Auth's user id (text, not uuid). The foreign key to its `user`
-     * table is added with auth in the next feature, when that table exists.
-     */
-    userId: text().notNull(),
+    /** Better Auth's user id (text, not uuid). Deleting the account deletes its topics. */
+    userId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
     name: text().notNull(),
     kind: topicKind().notNull(),
     /** A calendar date, never a moment: the deadline doesn't shift with time zones. */
