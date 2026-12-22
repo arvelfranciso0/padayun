@@ -15,7 +15,22 @@ describe("parseEnv", () => {
       TRUST_PROXY: 0,
       S3_REGION: "us-east-1",
       S3_FORCE_PATH_STYLE: false,
+      ANALYSIS_MODEL: "claude-opus-5-5",
+      ANALYSIS_EFFORT: "medium",
+      ANALYSIS_USER_DAILY_BUDGET_USD: 2,
+      ANALYSIS_DAILY_BUDGET_USD: 25,
     });
+  });
+
+  it("treats a blank Claude key as no key, so compose can keep it from the API", () => {
+    expect(parseEnv({ ANTHROPIC_API_KEY: "" }).ANTHROPIC_API_KEY).toBeUndefined();
+    expect(parseEnv({ ANTHROPIC_API_KEY: "   " }).ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it("refuses an effort level or budget that isn't one", () => {
+    expect(() => parseEnv({ ANALYSIS_EFFORT: "extreme" })).toThrow(/ANALYSIS_EFFORT/);
+    expect(() => parseEnv({ ANALYSIS_DAILY_BUDGET_USD: "0" })).toThrow(/ANALYSIS_DAILY_BUDGET_USD/);
+    expect(parseEnv({ ANALYSIS_USER_DAILY_BUDGET_USD: "0.5" }).ANALYSIS_USER_DAILY_BUDGET_USD).toBe(0.5);
   });
 
   it("reads S3_FORCE_PATH_STYLE as a boolean and refuses anything but true or false", () => {

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
-import { material, materialPage, section, topic, uploadGrant, user } from "../src/db/schema/index.js";
+import { analysisRun, concept, material, materialPage, section, topic, uploadGrant, user } from "../src/db/schema/index.js";
 import { captureMailer, testAuth, testDatabaseUrl as url } from "./support.js";
 
 /**
@@ -62,8 +62,10 @@ describe.skipIf(!url)("database", () => {
 
     expect(rows.map((r) => r.table_name)).toEqual([
       "account",
+      "analysis_run",
       "auth_code_failure",
       "auth_code_send",
+      "concept",
       "material",
       "material_page",
       "rate_limit",
@@ -195,14 +197,75 @@ describe.skipIf(!url)("database", () => {
     });
   });
 
-  it("deleting a topic deletes its materials, pages and sections", async () => {
+  describe("concepts", () => {
+    const newSection = async () => {
+      const [m] = await newMaterial();
+      const [s] = await database.db
+        .insert(section)
+        .values({ materialId: m!.id, title: "Cells", sortOrder: 0, estimatedMinutes: 20 })
+        .returning();
+      return s!;
+    };
+    const card = { name: "Lipid bilayer", lede: "Two layers of fat that keep the cell in." };
+
+    it("holds one to three focus points", async () => {
+      const s = await newSection();
+      const at = (sortOrder: number, focusPoints: string[]) =>
+        database.db.insert(concept).values({ ...card, sectionId: s.id, sortOrder, focusPoints });
+
+      await at(0, ["one"]);
+      await at(1, ["one", "two", "three"]);
+      expect(await violation(at(2, []))).toBe("concept_focus_points_count");
+      expect(await violation(at(3, ["1", "2", "3", "4"]))).toBe("concept_focus_points_count");
+    });
+
+    it("rejects a page range that runs backwards or starts before page 1", async () => {
+      const s = await newSection();
+      const at = (sortOrder: number, pageStart: number, pageEnd: number) =>
+        database.db.insert(concept).values({ ...card, sectionId: s.id, sortOrder, focusPoints: ["x"], pageStart, pageEnd });
+
+      expect(await violation(at(0, 5, 4))).toBe("concept_page_range");
+      expect(await violation(at(1, 0, 4))).toBe("concept_page_start_positive");
+    });
+  });
+
+  describe("analysis run", () => {
+    const run = (overrides: Partial<typeof analysisRun.$inferInsert> = {}) =>
+      database.db.insert(analysisRun).values({
+        userId: "user_a",
+        pass: "sections",
+        model: "claude-opus-5-5",
+        inputTokens: 100,
+        outputTokens: 10,
+        costMicros: 600,
+        ...overrides,
+      });
+
+    it("refuses negative counts", async () => {
+      expect(await violation(run({ outputTokens: -1 }))).toBe("analysis_run_tokens_not_negative");
+      expect(await violation(run({ costMicros: -1 }))).toBe("analysis_run_tokens_not_negative");
+    });
+
+    it("outlives the account it was for, so today's spend still counts after a deletion", async () => {
+      await run();
+      await database.db.delete(user);
+
+      expect(await database.db.select({ userId: analysisRun.userId }).from(analysisRun)).toEqual([{ userId: null }]);
+    });
+  });
+
+  it("deleting a topic deletes its materials, pages, sections and concepts", async () => {
     const [m] = await newMaterial();
     await database.db.insert(materialPage).values({ materialId: m!.id, pageNumber: 1 });
-    await database.db.insert(section).values({ materialId: m!.id, title: "Cells", sortOrder: 1, estimatedMinutes: 20 });
+    const [s] = await database.db
+      .insert(section)
+      .values({ materialId: m!.id, title: "Cells", sortOrder: 1, estimatedMinutes: 20 })
+      .returning();
+    await database.db.insert(concept).values({ sectionId: s!.id, sortOrder: 0, name: "Cells", lede: "Units of life.", focusPoints: ["x"] });
 
     await database.db.delete(topic).where(eq(topic.id, m!.topicId));
 
-    for (const table of [material, materialPage, section]) {
+    for (const table of [material, materialPage, section, concept]) {
       expect(await database.db.select().from(table)).toEqual([]);
     }
   });

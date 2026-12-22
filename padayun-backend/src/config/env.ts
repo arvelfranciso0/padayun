@@ -35,8 +35,8 @@ const EnvSchema = z.object({
     .regex(/^postgres(ql)?:\/\//, { message: "DATABASE_URL must start with postgresql://" })
     .optional(),
   /**
-   * Redis, for the job queue (src/jobs). Required to run the worker; the API
-   * doesn't need it yet.
+   * Redis, for the job queue (src/jobs). Required to run the API (it queues
+   * analysis) and the worker (it runs it).
    */
   REDIS_URL: z
     .string()
@@ -94,6 +94,28 @@ const EnvSchema = z.object({
     .optional(),
   /** The From header for MAILER=smtp, e.g. "Padayon <no-reply@padayon.app>". */
   MAIL_FROM: z.string().regex(/@/, { message: "MAIL_FROM must contain an email address" }).optional(),
+  /**
+   * The analysis pipeline (src/analysis), run by the worker only: the key
+   * never reaches the API, and nothing in the app's bundle (§6). Without it
+   * the worker still starts, and each analysis fails with a message saying
+   * analysis isn't set up.
+   */
+  // Blank counts as unset: docker-compose blanks it for the API service.
+  ANTHROPIC_API_KEY: z
+    .string()
+    .optional()
+    .transform((key) => key?.trim() || undefined),
+  /** The model analysis uses (§5). Model choice is the owner's call: change it here, not in code. */
+  ANALYSIS_MODEL: z.string().min(1).default("claude-opus-5-5"),
+  /** How hard the model thinks: the cost and depth lever (§5). Opus 5.5 defaults to medium. */
+  ANALYSIS_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
+  /**
+   * The outbound budget guard (§7, layer 3), in US dollars a day at list
+   * price. Past the per-user cap a student can't start another analysis
+   * until tomorrow; past the overall cap analyses wait in the queue.
+   */
+  ANALYSIS_USER_DAILY_BUDGET_USD: z.coerce.number().positive().default(2),
+  ANALYSIS_DAILY_BUDGET_USD: z.coerce.number().positive().default(25),
   /** The API's public URL, e.g. http://localhost:3000. Required to start the server. */
   BETTER_AUTH_URL: z.url({ message: "BETTER_AUTH_URL must be a full URL like http://localhost:3000" }).optional(),
 });
@@ -150,7 +172,7 @@ export function requireStorageSettings(
 /** The Redis URL, or a startup error naming the missing setting. */
 export function requireRedisUrl(config: Pick<Env, "REDIS_URL">): string {
   if (!config.REDIS_URL) {
-    throw new Error("Invalid environment:\n  REDIS_URL: required to start the worker (see .env.example)");
+    throw new Error("Invalid environment:\n  REDIS_URL: required to start the API and the worker (see .env.example)");
   }
   return config.REDIS_URL;
 }

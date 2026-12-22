@@ -6,7 +6,7 @@ import type { TopicRepository } from "../repositories/topic-repository.js";
 import {
   ACCEPTED_TYPES,
   type FileSource,
-  MAX_BYTES,
+  maxBytes,
   MAX_MATERIALS_PER_TOPIC,
   MAX_PENDING_UPLOADS,
   MAX_UPLOAD_BYTES_PER_DAY,
@@ -82,8 +82,8 @@ export function createMaterialService({
       if (!ACCEPTED_TYPES[file.sourceType].includes(file.contentType)) {
         throw new HttpError(415, "wrong_type", wrongTypeMessage(file.sourceType, file.contentType));
       }
-      if (file.sizeBytes > MAX_BYTES[file.sourceType]) {
-        throw new HttpError(413, "too_large", tooBigMessage(file.sourceType));
+      if (file.sizeBytes > maxBytes(file.contentType)) {
+        throw new HttpError(413, "too_large", tooBigMessage(file.contentType));
       }
 
       const row = await materials.insertUpload(
@@ -164,10 +164,15 @@ export function createMaterialService({
       const source = row.sourceType as FileSource;
       const sniffed = await storage.sniff(incoming, { etag: stored.etag });
       const key = materialKey(userId, row.topicId, row.id);
-      const promoted =
-        sniffed && sniffed !== "changed" && ACCEPTED_TYPES[source].includes(sniffed.mime)
-          ? await storage.promote(incoming, key, { etag: stored.etag, contentType: sniffed.mime })
-          : undefined;
+      const accepted = sniffed && sniffed !== "changed" && ACCEPTED_TYPES[source].includes(sniffed.mime);
+      // Declared as a PDF but really an image: images have the lower cap.
+      if (accepted && stored.size > maxBytes(sniffed.mime)) {
+        await discard(userId, row);
+        throw new HttpError(422, "too_large", tooBigMessage(sniffed.mime));
+      }
+      const promoted = accepted
+        ? await storage.promote(incoming, key, { etag: stored.etag, contentType: sniffed.mime })
+        : undefined;
       if (sniffed === "changed" || promoted === "changed") {
         const now = await ownedMaterial(userId, id);
         if (now.storageKey) return now;

@@ -169,6 +169,16 @@ describe.skipIf(!endpoint)("storage", () => {
     expect(await storage.sniff(key("in.pdf"), { etag: seen!.etag! })).toBe("changed");
   });
 
+  it("reads a whole file for analysis, refuses one over the cap, and answers null for one that's gone", async () => {
+    const signed = await storage.signUpload(key("read.pdf"), { contentType: "application/pdf", contentLength: PDF.length });
+    await send(signed, PDF);
+
+    const bytes = await storage.read(key("read.pdf"), { maxBytes: PDF.length });
+    expect(new TextDecoder().decode(bytes!)).toBe(PDF);
+    await expect(storage.read(key("read.pdf"), { maxBytes: PDF.length - 1 })).rejects.toThrow(/over the/);
+    expect(await storage.read(key("never-uploaded.pdf"), { maxBytes: 100 })).toBeNull();
+  });
+
   it("lists every object under a prefix, and nothing outside it", async () => {
     const put = async (name: string) =>
       send(await storage.signUpload(name, { contentType: "text/plain", contentLength: 2 }), "hi");

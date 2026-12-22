@@ -103,6 +103,9 @@ function toJson(row: TopicRow) {
     restWeekdays: row.restWeekdays,
     /** Uploaded files: 0 means the topic still needs materials. */
     materialCount: row.materialCount,
+    /** Files analysed, and files being analysed now: together they say whether the topic is ready to plan. */
+    analysedCount: row.analysedCount,
+    analysingCount: row.analysingCount,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

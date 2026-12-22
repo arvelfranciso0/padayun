@@ -148,11 +148,13 @@ function TopicCover({ topic }: { topic: TopicView }) {
       cta={
         topic.stage === 'planned'
           ? 'See plan'
-          : topic.stage === 'analysing'
-            ? 'See progress'
-            : topic.stage === 'uploaded'
-              ? 'See your files'
-              : 'Add materials'
+          : topic.stage === 'analysed'
+            ? 'See what we found'
+            : topic.stage === 'analysing'
+              ? 'See progress'
+              : topic.stage === 'uploaded'
+                ? 'See your files'
+                : 'Add materials'
       }
       onPress={() => router.push({ pathname: '/topic/[id]', params: { id: topic.id } })}
       badge={
@@ -201,17 +203,25 @@ function NoPlanYet({ topic }: { topic: TopicView }) {
           Nothing to study tonight yet
         </Txt>
         <Txt size={13.5} lh={20} color={p.dim}>
-          {topic.stage === 'uploaded'
-            ? `Plans are built from your own material. ${topic.title} has ${filesLabel(topic.materialCount)} waiting to be analysed; analysis opens in the next update.`
-            : `Plans are built from your own material. Add a handout or your notes to ${topic.title} and the first night appears here.`}
+          {topic.stage === 'analysed'
+            ? `Plans are built from your own material. ${topic.title}’s files are analysed; plans open in the next update.`
+            : topic.stage === 'analysing'
+              ? `Plans are built from your own material. ${topic.title}’s files are being read now.`
+              : topic.stage === 'uploaded'
+                ? `Plans are built from your own material. ${topic.title} has ${filesLabel(topic.materialCount)} waiting; analyse them and the plan is built from what we find.`
+                : `Plans are built from your own material. Add a handout or your notes to ${topic.title} and the first night appears here.`}
         </Txt>
         <Pressable
-          onPress={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
+          onPress={() =>
+            topic.stage === 'analysed'
+              ? router.push({ pathname: '/topic/[id]/analysis', params: { id: topic.id } })
+              : router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })
+          }
           hitSlop={6}
           accessibilityRole="link"
           style={{ alignSelf: 'flex-start', paddingTop: 4 }}>
           <Txt role="bodySemi" size={13.5} color={p.ink}>
-            {topic.stage === 'uploaded' ? 'See your files' : 'Add materials'}
+            {topic.stage === 'analysed' ? 'See what we found' : topic.stage === 'no-materials' ? 'Add materials' : 'See your files'}
           </Txt>
         </Pressable>
       </View>
