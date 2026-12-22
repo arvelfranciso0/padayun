@@ -12,6 +12,8 @@ import type { Database } from "../db/index.js";
 import * as schema from "../db/schema/index.js";
 import { logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
+import type { Storage } from "../lib/storage.js";
+import { userPrefix } from "../services/material-rules.js";
 import { type AccountLimits, type CodeKind, createAccountLimits, type Held, waitFor } from "./account-limits.js";
 import { CODE_EXPIRES_IN_SECONDS, codeEmail } from "./emails.js";
 import { authLog, reportAuthError } from "./log.js";
@@ -326,7 +328,18 @@ function claimPasswordOnVerify(db: Database) {
  * `rate_limit` tables (src/db/schema/auth.ts), password hashing (scrypt) and
  * session rotation (CLAUDE.md §6).
  */
-export function createAuth({ db, settings, mailer }: { db: Database; settings: AuthSettings; mailer: Mailer }) {
+export function createAuth({
+  db,
+  settings,
+  mailer,
+  storage,
+}: {
+  db: Database;
+  settings: AuthSettings;
+  mailer: Mailer;
+  /** Where the user's files are, so deleting the account removes them (§6). The CLI and some tests leave it out. */
+  storage?: Storage;
+}) {
   const limits = createAccountLimits(db, settings.secret);
   // Set once the instance below exists: a new code for an email, made and
   // stored the way a normal send makes it, but sent by us.
@@ -384,9 +397,18 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
         /** What Home greets you with ("Hello, Mika"). Optional; the app falls back to the first name. */
         preferredName: { type: "string", required: false, input: true },
       },
-      // Deleting the user cascades to their topics and everything under them.
-      // Stored files (feature 5) will need purging here too: CLAUDE.md §6.
-      deleteUser: { enabled: true },
+      // Deleting the user cascades to their topics and everything under them,
+      // then their files go from storage (CLAUDE.md §6). Storage trouble is
+      // logged, not thrown, since the account is gone either way; the nightly
+      // sweep removes files left without a row.
+      deleteUser: {
+        enabled: true,
+        afterDelete: async (user) => {
+          await storage?.removeAll(userPrefix(user.id)).catch((err: unknown) => {
+            logger.warn({ err }, "auth: removing a deleted account's files failed; the nightly sweep will retry");
+          });
+        },
+      },
     },
 
     rateLimit: {

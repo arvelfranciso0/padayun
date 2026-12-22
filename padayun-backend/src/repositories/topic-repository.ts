@@ -1,9 +1,20 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, getColumns, sql } from "drizzle-orm";
 
 import type { Database } from "../db/index.js";
 import { topic } from "../db/schema/index.js";
 
-export type TopicRow = typeof topic.$inferSelect;
+/** A topic, with how many of its files are uploaded: what Home and the topic screen say about materials. */
+export type TopicRow = typeof topic.$inferSelect & { materialCount: number };
+
+/**
+ * Uploaded materials only: an upload still on its way isn't one yet. Written
+ * out with table names, because inside a select from topic Drizzle leaves
+ * columns unqualified, and a bare "id" in the subquery would mean material.id.
+ */
+const materialCount = sql<number>`(select count(*) from "material" as m where m."topic_id" = "topic"."id" and m."storage_key" is not null)`.mapWith(
+  Number,
+);
+const withCount = { ...getColumns(topic), materialCount };
 
 /** What a new topic needs. The owner comes from the session, never the request body. */
 export type NewTopic = Pick<typeof topic.$inferInsert, "kind" | "name" | "deadline" | "minutesPerNight" | "restWeekdays">;
@@ -29,20 +40,20 @@ export function createTopicRepository(db: Database) {
         .values({ ...values, userId })
         .returning();
       if (!row) throw new Error("insert into topic returned no row");
-      return row;
+      return { ...row, materialCount: 0 };
     },
 
     /** Soonest deadline first; ties by creation, oldest first, so the order is stable. */
     listByUser(userId: string): Promise<TopicRow[]> {
       return db
-        .select()
+        .select(withCount)
         .from(topic)
         .where(eq(topic.userId, userId))
         .orderBy(asc(topic.deadline), asc(topic.createdAt), asc(topic.id));
     },
 
     async findOwned(userId: string, id: string): Promise<TopicRow | undefined> {
-      const [row] = await db.select().from(topic).where(owned(userId, id)).limit(1);
+      const [row] = await db.select(withCount).from(topic).where(owned(userId, id)).limit(1);
       return row;
     },
 
@@ -54,7 +65,7 @@ export function createTopicRepository(db: Database) {
         .update(topic)
         .set({ ...changes, updatedAt: sql`now()` })
         .where(owned(userId, id))
-        .returning();
+        .returning(withCount);
       return row;
     },
 

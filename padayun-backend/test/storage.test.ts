@@ -68,7 +68,7 @@ describe.skipIf(!endpoint)("storage", () => {
     const res = await send(signed, PDF);
 
     expect(res.status).toBe(200);
-    expect(await storage.head(key("handout.pdf"))).toEqual({ size: PDF.length, contentType: "application/pdf" });
+    expect(await storage.head(key("handout.pdf"))).toEqual({ size: PDF.length, contentType: "application/pdf", etag: expect.any(String) });
   });
 
   it("refuses a file of any other size than the one signed for", async () => {
@@ -128,6 +128,58 @@ describe.skipIf(!endpoint)("storage", () => {
     expect(removed).toBe(2);
     expect(await storage.head("users/jo/materials/a.txt")).toBeNull();
     expect(await storage.head("users/jonah/materials/c.txt")).not.toBeNull();
+  });
+
+  it("sniffs what the bytes really are, whatever type they were uploaded as", async () => {
+    const put = async (name: string, body: string) =>
+      send(await storage.signUpload(name, { contentType: "application/pdf", contentLength: body.length }), body);
+    await put(key("real.pdf"), PDF);
+    await put(key("fake.pdf"), "<html><script>alert(1)</script></html>");
+
+    expect(await storage.sniff(key("real.pdf"))).toEqual({ mime: "application/pdf", ext: "pdf" });
+    expect(await storage.sniff(key("fake.pdf"))).toBeUndefined();
+  });
+
+  it("sniffs a large file, cutting the download off cleanly once it knows", async () => {
+    const big = `${PDF}${" ".repeat(8 * 1024 * 1024)}`;
+    await send(await storage.signUpload(key("big.pdf"), { contentType: "application/pdf", contentLength: big.length }), big);
+
+    // Twice: an abort that left the connection or the stream in a bad state would show on the second read.
+    expect(await storage.sniff(key("big.pdf"))).toMatchObject({ mime: "application/pdf" });
+    expect(await storage.sniff(key("big.pdf"))).toMatchObject({ mime: "application/pdf" });
+  });
+
+  it("reads and copies only the bytes an ETag names", async () => {
+    const put = async (name: string, body: string) =>
+      send(await storage.signUpload(name, { contentType: "application/pdf", contentLength: body.length }), body);
+    await put(key("in.pdf"), PDF);
+    const seen = await storage.head(key("in.pdf"));
+    expect(seen?.etag).toBeTruthy();
+
+    expect(await storage.sniff(key("in.pdf"), { etag: seen!.etag! })).toMatchObject({ mime: "application/pdf" });
+    expect(await storage.promote(key("in.pdf"), key("out.pdf"), { etag: seen!.etag!, contentType: "application/pdf" })).toBe("copied");
+    expect(await storage.head(key("out.pdf"))).toMatchObject({ size: PDF.length, contentType: "application/pdf" });
+
+    await put(key("in.pdf"), "<html>".padEnd(PDF.length, " "));
+    expect(await storage.sniff(key("in.pdf"), { etag: seen!.etag! })).toBe("changed");
+    expect(await storage.promote(key("in.pdf"), key("out2.pdf"), { etag: seen!.etag!, contentType: "application/pdf" })).toBe("changed");
+    expect(await storage.head(key("out2.pdf"))).toBeNull();
+
+    await storage.remove(key("in.pdf"));
+    expect(await storage.sniff(key("in.pdf"), { etag: seen!.etag! })).toBe("changed");
+  });
+
+  it("lists every object under a prefix, and nothing outside it", async () => {
+    const put = async (name: string) =>
+      send(await storage.signUpload(name, { contentType: "text/plain", contentLength: 2 }), "hi");
+    await put("users/ana/materials/a.txt");
+    await put("users/ana/materials/b.txt");
+    await put("users/anabel/materials/c.txt");
+
+    const found: string[] = [];
+    for await (const object of storage.list("users/ana")) found.push(object.key);
+
+    expect(found.sort()).toEqual(["users/ana/materials/a.txt", "users/ana/materials/b.txt"]);
   });
 
   it("refuses keys that could step outside their prefix", async () => {

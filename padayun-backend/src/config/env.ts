@@ -44,8 +44,9 @@ const EnvSchema = z.object({
     .optional(),
   /**
    * S3-compatible storage for uploaded materials (src/lib/storage.ts): RustFS
-   * in docker-compose, R2 or S3 in production. All optional until uploads
-   * need them; `requireStorageSettings` names whatever is missing.
+   * in docker-compose, R2 or S3 in production. The API and the worker
+   * require them (uploads, and the nightly sweep); `requireStorageSettings`
+   * names whatever is missing. Optional here so unit tests needn't set them.
    *
    * S3_ENDPOINT is where this server reaches storage (leave it out for AWS).
    * S3_PUBLIC_ENDPOINT is the address in the pre-signed URLs handed to the

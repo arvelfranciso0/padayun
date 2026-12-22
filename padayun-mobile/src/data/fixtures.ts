@@ -212,15 +212,6 @@ export const FILES: { name: string; meta: string; st: MaterialState; fix?: strin
   },
 ];
 
-export const SOURCES = [
-  { label: 'PDF', icon: 'file' },
-  { label: 'Slides', icon: 'slides' },
-  { label: 'Scan notes', icon: 'scan' },
-  { label: 'Link', icon: 'link' },
-  { label: 'Paste text', icon: 'text' },
-  { label: 'Photo', icon: 'camera' },
-] as const;
-
 export const CONFIDENCE = [
   { label: 'Lost me', effect: 'relearn tomorrow', lvl: 1 },
   { label: 'Shaky', effect: 'extra practice', lvl: 2 },
@@ -384,12 +375,6 @@ export const EMPTY_STATES = {
     head: 'Start with one deadline.',
     body: 'Name what is coming, when it is, and how long you can sit down for. The plan comes after that.',
     cta: 'Create a topic',
-  },
-  materials: {
-    kicker: 'Human Body Systems',
-    head: 'No materials on this topic.',
-    body: 'Upload a handout, slides, or a photo of your notes. Without material the plan can only use section titles.',
-    cta: 'Add materials',
   },
   today: {
     kicker: 'Tuesday 26 August',

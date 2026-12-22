@@ -22,7 +22,7 @@ import { Radius } from '@/constants/theme';
 import { EMPTY_STATES } from '@/data/fixtures';
 import { COVERS } from '@/data/images';
 import { useProfile } from '@/data/profile';
-import { KIND_LABEL, TOPIC_KINDS, type TopicView, useTopics, viewTopic } from '@/data/topics';
+import { filesLabel, KIND_LABEL, TOPIC_KINDS, type TopicView, useTopics, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/api';
 import { longDay, today } from '@/lib/calendar-date';
@@ -145,7 +145,15 @@ function TopicCover({ topic }: { topic: TopicView }) {
       source={COVERS[topic.cover]}
       kicker={`${topic.kindLabel} · ${topic.minutesPerNight} min a night`}
       title={topic.title}
-      cta={topic.stage === 'planned' ? 'See plan' : topic.stage === 'analysing' ? 'See progress' : 'Add materials'}
+      cta={
+        topic.stage === 'planned'
+          ? 'See plan'
+          : topic.stage === 'analysing'
+            ? 'See progress'
+            : topic.stage === 'uploaded'
+              ? 'See your files'
+              : 'Add materials'
+      }
       onPress={() => router.push({ pathname: '/topic/[id]', params: { id: topic.id } })}
       badge={
         <GlassPill tone={topic.urgent ? 'flare' : 'glass'}>
@@ -193,7 +201,9 @@ function NoPlanYet({ topic }: { topic: TopicView }) {
           Nothing to study tonight yet
         </Txt>
         <Txt size={13.5} lh={20} color={p.dim}>
-          {`Plans are built from your own material. Add a handout or your notes to ${topic.title} and the first night appears here.`}
+          {topic.stage === 'uploaded'
+            ? `Plans are built from your own material. ${topic.title} has ${filesLabel(topic.materialCount)} waiting to be analysed; analysis opens in the next update.`
+            : `Plans are built from your own material. Add a handout or your notes to ${topic.title} and the first night appears here.`}
         </Txt>
         <Pressable
           onPress={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
@@ -201,7 +211,7 @@ function NoPlanYet({ topic }: { topic: TopicView }) {
           accessibilityRole="link"
           style={{ alignSelf: 'flex-start', paddingTop: 4 }}>
           <Txt role="bodySemi" size={13.5} color={p.ink}>
-            Add materials
+            {topic.stage === 'uploaded' ? 'See your files' : 'Add materials'}
           </Txt>
         </Pressable>
       </View>

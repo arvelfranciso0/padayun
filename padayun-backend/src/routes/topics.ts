@@ -5,7 +5,7 @@ import type { Auth } from "../auth/index.js";
 import { MINUTES_PER_NIGHT, topicKind } from "../db/schema/index.js";
 import { isCalendarDate } from "../lib/calendar-date.js";
 import { HttpError } from "../lib/http-error.js";
-import { parseOr400 } from "../lib/validate.js";
+import { idParam, parseOr400 } from "../lib/validate.js";
 import { currentUser, requireAuth } from "../middleware/require-auth.js";
 import type { TopicRow } from "../repositories/topic-repository.js";
 import type { TopicService } from "../services/topic-service.js";
@@ -101,14 +101,11 @@ function toJson(row: TopicRow) {
     deadline: row.deadline,
     minutesPerNight: row.minutesPerNight,
     restWeekdays: row.restWeekdays,
+    /** Uploaded files: 0 means the topic still needs materials. */
+    materialCount: row.materialCount,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
-}
-
-/** The `:id` segment. Anything that isn't a single string becomes "", which the service answers with 404. */
-function idParam(params: Record<string, string | string[] | undefined>): string {
-  return typeof params.id === "string" ? params.id : "";
 }
 
 /**

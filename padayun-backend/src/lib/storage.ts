@@ -1,4 +1,5 @@
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
@@ -10,6 +11,7 @@ import {
   S3ServiceException,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { fileTypeFromStream } from "file-type";
 
 import type { requireStorageSettings } from "../config/env.js";
 
@@ -64,6 +66,10 @@ export function createStorage(settings: StorageSettings) {
   const expiresAt = (seconds: number) => new Date(Date.now() + seconds * 1000);
   const notFound = (err: unknown) =>
     err instanceof S3ServiceException && (err.name === "NotFound" || err.$metadata.httpStatusCode === 404);
+  /** The object changed since the ETag the caller read (an If-Match that failed). */
+  const changed = (err: unknown) => err instanceof S3ServiceException && err.$metadata.httpStatusCode === 412;
+  /** A key as a CopySource names it: "bucket/key", each part URL-encoded. */
+  const copySource = (key: string) => `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
 
   return {
     bucket,
@@ -124,16 +130,89 @@ export function createStorage(settings: StorageSettings) {
       };
     },
 
-    /** What storage holds at `key`, or null if nothing: how the server confirms an upload really landed. */
-    async head(key: string): Promise<{ size: number; contentType: string | undefined } | null> {
+    /**
+     * What storage holds at `key`, or null if nothing: how the server confirms
+     * an upload really landed. `etag` names these exact bytes, so later reads
+     * can insist on them.
+     */
+    async head(key: string): Promise<{ size: number; contentType: string | undefined; etag: string | undefined } | null> {
       checkKey(key);
       try {
         const found = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-        return { size: found.ContentLength ?? 0, contentType: found.ContentType };
+        return { size: found.ContentLength ?? 0, contentType: found.ContentType, etag: found.ETag };
       } catch (err) {
         if (notFound(err)) return null;
         throw err;
       }
+    },
+
+    /**
+     * What the bytes at `key` really are, from their magic numbers (§6: never
+     * trust the extension or the declared type), or undefined when they match
+     * no known format. Reads only as far as it must: the download is cut off
+     * once the type is known, so a 30 MB PDF costs a few KB.
+     *
+     * With `etag`, it sniffs those bytes or nothing: "changed" if the object
+     * was replaced since it was read.
+     */
+    async sniff(key: string, { etag }: { etag?: string } = {}): Promise<{ mime: string; ext: string } | "changed" | undefined> {
+      checkKey(key);
+      const abort = new AbortController();
+      try {
+        const found = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, ...(etag && { IfMatch: etag }) }), {
+          abortSignal: abort.signal,
+        });
+        if (!found.Body) return undefined;
+        const type = await fileTypeFromStream(found.Body.transformToWebStream());
+        return type && { mime: type.mime, ext: type.ext };
+      } catch (err) {
+        if (etag && (changed(err) || notFound(err))) return "changed";
+        throw err;
+      } finally {
+        abort.abort();
+      }
+    },
+
+    /**
+     * Copies the bytes at `from` to `to`, only if they are still the ones
+     * `etag` names, and labels the copy with the type they were checked to be.
+     * "changed" when they were replaced or removed in between.
+     */
+    async promote(from: string, to: string, { etag, contentType }: { etag: string; contentType: string }): Promise<"copied" | "changed"> {
+      checkKey(from);
+      checkKey(to);
+      try {
+        await client.send(
+          new CopyObjectCommand({
+            Bucket: bucket,
+            Key: to,
+            CopySource: copySource(from),
+            CopySourceIfMatch: etag,
+            MetadataDirective: "REPLACE",
+            ContentType: contentType,
+          }),
+        );
+        return "copied";
+      } catch (err) {
+        if (changed(err) || notFound(err)) return "changed";
+        throw err;
+      }
+    },
+
+    /** Every object under `prefix`, a page at a time: what the nightly sweep checks against the database. */
+    async *list(prefix: string): AsyncGenerator<{ key: string; lastModified: Date | undefined }> {
+      checkKey(prefix.replace(/\/$/, ""));
+      const under = prefix.endsWith("/") ? prefix : `${prefix}/`;
+      let token: string | undefined;
+      do {
+        const page = await client.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: under, ...(token && { ContinuationToken: token }) }),
+        );
+        for (const object of page.Contents ?? []) {
+          if (object.Key) yield { key: object.Key, lastModified: object.LastModified };
+        }
+        token = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (token);
     },
 
     /** Deletes one object. Deleting what isn't there is fine. */

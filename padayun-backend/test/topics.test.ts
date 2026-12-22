@@ -23,7 +23,17 @@ type Client = Awaited<ReturnType<typeof signedIn>>;
 const NOW = new Date();
 const TODAY = utcDate(NOW);
 const IN_A_MONTH = addDays(TODAY, 30);
-const FIELDS = ["createdAt", "deadline", "id", "kind", "minutesPerNight", "name", "restWeekdays", "updatedAt"];
+const FIELDS = [
+  "createdAt",
+  "deadline",
+  "id",
+  "kind",
+  "materialCount",
+  "minutesPerNight",
+  "name",
+  "restWeekdays",
+  "updatedAt",
+];
 const MIKA = "mika@uni.edu";
 const JO = "jo@uni.edu";
 

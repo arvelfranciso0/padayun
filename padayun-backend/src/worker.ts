@@ -1,8 +1,9 @@
-import { env, requireDatabaseUrl, requireRedisUrl } from "./config/env.js";
+import { env, requireDatabaseUrl, requireRedisUrl, requireStorageSettings } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
 import { redisConnection } from "./jobs/queues.js";
 import { startWorker } from "./jobs/worker.js";
 import { logger } from "./lib/logger.js";
+import { createStorage } from "./lib/storage.js";
 
 /**
  * The worker process: runs queued and scheduled jobs (src/jobs), apart from
@@ -10,7 +11,13 @@ import { logger } from "./lib/logger.js";
  * `npm run worker:dev` locally, or the `worker` service in docker-compose.
  */
 const database = createDatabase(requireDatabaseUrl(env));
-const running = await startWorker({ db: database.db, connection: redisConnection(requireRedisUrl(env)) }).catch(
+// The nightly sweep removes uploaded files left without a row.
+const storage = createStorage(requireStorageSettings(env));
+const running = await startWorker({
+  db: database.db,
+  connection: redisConnection(requireRedisUrl(env)),
+  storage,
+}).catch(
   (err: unknown) => {
     logger.fatal({ err }, "worker could not start");
     process.exit(1);
@@ -27,7 +34,10 @@ function shutdown(signal: NodeJS.Signals) {
   setTimeout(() => process.exit(1), 30_000).unref();
   running
     .close()
-    .then(() => database.close())
+    .then(() => {
+      storage.close();
+      return database.close();
+    })
     .catch((err: unknown) => logger.error({ err }, "worker shutdown failed"))
     .finally(() => process.exit(0));
 }

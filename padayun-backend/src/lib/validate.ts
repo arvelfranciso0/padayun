@@ -31,3 +31,11 @@ function messageFor(issue: z.core.$ZodIssue): string {
   }
   return issue.message;
 }
+
+/**
+ * A route's `:id` segment. Anything that isn't a single string becomes "",
+ * which the services answer with 404.
+ */
+export function idParam(params: Record<string, string | string[] | undefined>): string {
+  return typeof params.id === "string" ? params.id : "";
+}

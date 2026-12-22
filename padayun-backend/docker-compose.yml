@@ -63,10 +63,22 @@ services:
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?add it to .env, as in .env.example}
       AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:?add it to .env, as in .env.example}
+      # The web app uploads straight to storage, so the bucket allows PUT from
+      # the same browser origins the API does, and nothing else. The native
+      # app isn't a browser and needs no entry.
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - aws --endpoint-url http://s3:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null
-        || aws --endpoint-url http://s3:9000 s3api create-bucket --bucket "$$S3_BUCKET"
+      - |
+        s3() { aws --endpoint-url http://s3:9000 s3api "$$@"; }
+        s3 head-bucket --bucket "$$S3_BUCKET" 2>/dev/null || s3 create-bucket --bucket "$$S3_BUCKET" || exit 1
+        if [ -n "$$CORS_ORIGINS" ]; then
+          origins=$$(printf '%s' "$$CORS_ORIGINS" | tr -d ' "' | sed 's/,/","/g')
+          s3 put-bucket-cors --bucket "$$S3_BUCKET" --cors-configuration \
+            "{\"CORSRules\":[{\"AllowedOrigins\":[\"$$origins\"],\"AllowedMethods\":[\"PUT\"],\"AllowedHeaders\":[\"content-type\"],\"MaxAgeSeconds\":600}]}"
+        else
+          s3 delete-bucket-cors --bucket "$$S3_BUCKET" 2>/dev/null || true
+        fi
     depends_on:
       s3:
         condition: service_healthy

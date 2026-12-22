@@ -1,21 +1,25 @@
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/index.js";
-import { env, requireAuthSettings, requireDatabaseUrl } from "./config/env.js";
+import { env, requireAuthSettings, requireDatabaseUrl, requireStorageSettings } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
 import { logger } from "./lib/logger.js";
 import { mailerFor } from "./lib/mailer.js";
+import { createStorage } from "./lib/storage.js";
 
 // Sign-up, password reset and email changes all depend on emailed codes, so
 // check the mailer before anything else starts.
 const mailer = mailerFor(env);
 const authSettings = requireAuthSettings(env);
 const database = createDatabase(requireDatabaseUrl(env));
+// Uploads go straight to storage with signed URLs; the API signs, checks and purges.
+const storage = createStorage(requireStorageSettings(env));
 const auth = createAuth({
   db: database.db,
   settings: { ...authSettings, webOrigins: env.CORS_ORIGINS, trustExpoGo: env.NODE_ENV === "development" },
   mailer,
+  storage,
 });
-const app = createApp({ checks: { database: database.ping }, auth, db: database.db });
+const app = createApp({ checks: { database: database.ping, storage: storage.ping }, auth, db: database.db, storage });
 
 const server = app.listen(env.PORT, (error) => {
   if (error) {
@@ -34,6 +38,7 @@ const server = app.listen(env.PORT, (error) => {
 function shutdown(signal: NodeJS.Signals) {
   logger.info({ signal }, "shutting down");
   server.close(() => {
+    storage.close();
     database
       .close()
       .catch((err: unknown) => logger.error({ err }, "closing the database pool failed"))

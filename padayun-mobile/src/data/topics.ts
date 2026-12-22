@@ -32,6 +32,8 @@ export type ApiTopic = {
   minutesPerNight: number;
   /** Weekdays off, 0 = Sunday. */
   restWeekdays: number[];
+  /** Uploaded files. 0 means the topic still needs materials. */
+  materialCount: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -54,6 +56,12 @@ export function isUsableName(name: string): boolean {
 const keys = {
   list: (userId: string | undefined) => ['topics', userId ?? 'signed-out'] as const,
   one: (userId: string | undefined, id: string) => ['topics', userId ?? 'signed-out', id] as const,
+};
+
+/** For other data modules that change what a topic shows (uploads change its material count). */
+export const topicKeys = {
+  /** Every topic query for this user: the list and each one. */
+  all: (userId: string | undefined) => ['topics', userId ?? 'signed-out'] as const,
 };
 
 const useUserId = () => authClient.useSession().data?.user.id;
@@ -97,7 +105,7 @@ export function useCreateTopic() {
  * Where a topic is in the loop. Only `planned` topics have nights to show;
  * the others say plainly where they are instead of showing a fake plan.
  */
-export type TopicStage = 'planned' | 'analysing' | 'no-materials';
+export type TopicStage = 'planned' | 'analysing' | 'uploaded' | 'no-materials';
 
 /** What the screens show for a topic, worked out from the API's fields and today's date. */
 export type TopicView = {
@@ -115,6 +123,8 @@ export type TopicView = {
   urgent: boolean;
   cover: CoverKey;
   stage: TopicStage;
+  /** Uploaded files. */
+  materialCount: number;
   note: string;
   blurb: string;
   minutesPerNight: number;
@@ -137,14 +147,20 @@ export function viewTopic(topic: ApiTopic, now: CalendarDate = today()): TopicVi
     daysLabel: days < 0 ? 'Passed' : days === 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`,
     urgent: days <= 14,
     cover: KIND_COVER[kindLabel] ?? 'human-body',
-    // Materials arrive with uploads (milestone 5) and plans with the
-    // scheduler (milestone 7); until then every topic is waiting for material.
-    stage: 'no-materials',
-    note: 'No materials yet',
+    // Analysis is milestone 6 and plans milestone 7: until then a topic either
+    // has uploaded files waiting to be analysed, or none yet.
+    stage: topic.materialCount > 0 ? 'uploaded' : 'no-materials',
+    materialCount: topic.materialCount,
+    note: topic.materialCount > 0 ? `${filesLabel(topic.materialCount)} · not analysed yet` : 'No materials yet',
     blurb: `${topic.minutesPerNight} minutes a night, ${restDays(topic.restWeekdays)}. Add your handouts, slides or notes and the plan is built from them. The deadline stays on ${when}.`,
     minutesPerNight: topic.minutesPerNight,
     progress: 0,
   };
+}
+
+/** "1 file", "3 files". */
+export function filesLabel(count: number): string {
+  return count === 1 ? '1 file' : `${count} files`;
 }
 
 /** "Sundays off", "Saturdays and Sundays off", "no nights off": Monday first, as the week reads. */

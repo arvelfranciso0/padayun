@@ -6,15 +6,19 @@ import helmet from "helmet";
 import type { Auth } from "./auth/index.js";
 import { env, type Env } from "./config/env.js";
 import type { Database } from "./db/index.js";
+import type { Storage } from "./lib/storage.js";
 import { readAuthBody } from "./middleware/auth-body.js";
 import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
 import healthRouter from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
+import { createMaterialRepository } from "./repositories/material-repository.js";
 import { createTopicRepository } from "./repositories/topic-repository.js";
+import { materialsRouter } from "./routes/materials.js";
 import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 import { topicsRouter } from "./routes/topics.js";
+import { createMaterialService } from "./services/material-service.js";
 import { createTopicService } from "./services/topic-service.js";
 
 /**
@@ -37,6 +41,7 @@ export function createApp({
   checks,
   auth,
   db,
+  storage,
   now,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
@@ -49,6 +54,11 @@ export function createApp({
    * routes needn't build one; without it the routes aren't mounted at all.
    */
   db?: Database;
+  /**
+   * File storage for materials. index.ts always passes it; without it the
+   * material routes aren't mounted, and deleting a topic removes only rows.
+   */
+  storage?: Storage;
   /** The clock the services read "today" from. Tests pass a fixed one. */
   now?: () => Date;
 }) {
@@ -77,8 +87,17 @@ export function createApp({
   app.use(meRouter(auth));
   if (db) {
     // routes -> services -> repositories (CLAUDE.md §4).
-    const topics = createTopicService({ topics: createTopicRepository(db), ...(now && { now }) });
+    const topicRepository = createTopicRepository(db);
+    const topics = createTopicService({ topics: topicRepository, ...(storage && { storage }), ...(now && { now }) });
     app.use(topicsRouter({ auth, topics }));
+    if (storage) {
+      const materials = createMaterialService({
+        materials: createMaterialRepository(db),
+        topics: topicRepository,
+        storage,
+      });
+      app.use(materialsRouter({ auth, materials }));
+    }
   }
 
   app.use(notFound);

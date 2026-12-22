@@ -23,7 +23,7 @@ import {
 import { Radius } from '@/constants/theme';
 import { CONCEPT_LIST, SECTIONS, SESSIONS_CALM, WEAK_AREAS, type ConceptState } from '@/data/fixtures';
 import { COVERS, artForSection } from '@/data/images';
-import { type TopicView, useTopic, viewTopic } from '@/data/topics';
+import { filesLabel, type TopicView, useTopic, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { ApiError, errorMessage } from '@/lib/api';
 import { goBack } from '@/lib/navigation';
@@ -70,7 +70,13 @@ function TopicScreen({ topic }: { topic: TopicView }) {
     <PrimaryButton label="Open tonight" onPress={() => router.push('/tonight')} />
   ) : (
     <PrimaryButton
-      label={topic.stage === 'analysing' ? 'See what is being read' : 'Add materials'}
+      label={
+        topic.stage === 'analysing'
+          ? 'See what is being read'
+          : topic.stage === 'uploaded'
+            ? 'See your files'
+            : 'Add materials'
+      }
       onPress={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
     />
   );
@@ -290,6 +296,12 @@ function StageNote({ topic }: { topic: TopicView }) {
           body: 'Sections and concepts appear here once both readings are mapped. You can leave this screen; it keeps going.',
           icon: 'file' as const,
         }
+      : topic.stage === 'uploaded'
+        ? {
+            title: `${filesLabel(topic.materialCount)} uploaded`,
+            body: `${topic.materialCount === 1 ? 'It’s kept for this topic and hasn’t' : 'They’re kept for this topic and haven’t'} been analysed. Analysis opens in the next update, and only runs when you ask for it.`,
+            icon: 'file' as const,
+          }
       : topic.stage === 'no-materials'
         ? {
             title: 'No materials on this topic',

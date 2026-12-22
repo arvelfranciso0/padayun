@@ -1,6 +1,9 @@
 import { addDays, addYears, utcDate } from "../lib/calendar-date.js";
 import { HttpError } from "../lib/http-error.js";
+import { logger } from "../lib/logger.js";
+import type { Storage } from "../lib/storage.js";
 import type { NewTopic, TopicChanges, TopicRepository, TopicRow } from "../repositories/topic-repository.js";
+import { topicPrefix } from "./material-rules.js";
 
 /**
  * Days of slack on both ends of the deadline window, around the server's UTC
@@ -34,9 +37,12 @@ const notFound = () => new HttpError(404, "not_found", "We couldn’t find that 
  */
 export function createTopicService({
   topics,
+  storage,
   now = () => new Date(),
 }: {
   topics: TopicRepository;
+  /** Where the topic's files are, so deleting it removes them (§6). */
+  storage?: Storage;
   /** The server clock. Tests pass a fixed one. */
   now?: () => Date;
 }) {
@@ -73,9 +79,17 @@ export function createTopicService({
       return row;
     },
 
+    /**
+     * Deletes the topic and everything under it: rows by cascade, then the
+     * files in storage. Storage trouble is logged, not thrown, since the
+     * topic is gone either way; the nightly sweep removes files left behind.
+     */
     async remove(userId: string, id: string): Promise<void> {
       const deleted = UUID.test(id) && (await topics.deleteOwned(userId, id));
       if (!deleted) throw notFound();
+      await storage?.removeAll(topicPrefix(userId, id)).catch((err: unknown) => {
+        logger.warn({ err, topicId: id }, "topics: removing files failed; the nightly sweep will retry");
+      });
     },
   };
 }

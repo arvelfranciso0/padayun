@@ -49,6 +49,23 @@ describe("GET /ready", () => {
     expect(res.body).toEqual({ status: "unavailable", checks: { database: "down" } });
     expect(JSON.stringify(res.body)).not.toMatch(/ECONNREFUSED|hunter2/);
   });
+
+  it("checks storage too when uploads are on, and says which one is down", async () => {
+    const down = createApp({
+      config,
+      auth,
+      checks: {
+        database: async () => {},
+        storage: async () => {
+          throw new Error("getaddrinfo ENOTFOUND s3");
+        },
+      },
+    });
+    const res = await request(down).get("/ready");
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: "unavailable", checks: { database: "ok", storage: "down" } });
+  });
 });
 
 describe("security headers", () => {

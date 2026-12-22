@@ -41,7 +41,8 @@ export function LoadError({
       <GhostButton
         label={action?.label ?? 'Try again'}
         onPress={action?.onPress ?? onRetry}
-        style={{ alignSelf: 'flex-start' }}
+        // GhostButton fills a row by default; here it is a compact pill.
+        style={{ alignSelf: 'flex-start', flex: 0, paddingHorizontal: 20, paddingVertical: 10 }}
       />
     </Card>
   );
