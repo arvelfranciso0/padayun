@@ -20,26 +20,21 @@ type Loggable = Record<string, unknown>;
 export function safeError(err: unknown): unknown {
   if (!(err instanceof Error)) return err;
   const fields = err as unknown as Loggable;
-  const cause = err.cause === undefined ? {} : { cause: safeError(err.cause) };
 
   if (err.name === "DrizzleQueryError" && "query" in err) {
     return {
       type: "DrizzleQueryError",
       message: "Failed query (params omitted from logs)",
       query: fields.query,
-      ...cause,
+      // Whatever the driver threw: treated as a database error whatever its shape.
+      ...(err.cause === undefined ? {} : { cause: databaseError(err.cause) }),
     };
   }
 
-  // pg's DatabaseError: has a SQLSTATE code, and both `detail` and the message
-  // itself can quote the input ('invalid input syntax for type uuid: "…"').
-  if (typeof fields.code === "string" && "routine" in err) {
-    const out: Loggable = { type: err.constructor.name, message: "Database error (message omitted from logs)" };
-    for (const field of PG_FIELDS) {
-      if (fields[field] !== undefined) out[field] = fields[field];
-    }
-    return { ...out, ...cause };
-  }
+  // pg's DatabaseError, met outside a Drizzle wrapper.
+  if (typeof fields.code === "string" && "routine" in err) return databaseError(err);
+
+  const cause = err.cause === undefined ? {} : { cause: safeError(err.cause) };
 
   // Anything else: its own message and stack, plus simple fields like an HTTP status.
   const out: Loggable = { type: err.constructor.name, message: err.message, stack: err.stack };
@@ -49,4 +44,18 @@ export function safeError(err: unknown): unknown {
     }
   }
   return { ...out, ...cause };
+}
+
+/**
+ * A driver error. Both `detail` and the message itself can quote the input
+ * ('invalid input syntax for type uuid: "…"'), so only the named fields stay.
+ */
+function databaseError(err: unknown): Loggable {
+  if (!(err instanceof Error)) return { type: typeof err, message: "Database error (omitted from logs)" };
+  const fields = err as unknown as Loggable;
+  const out: Loggable = { type: err.constructor.name, message: "Database error (message omitted from logs)" };
+  for (const field of PG_FIELDS) {
+    if (fields[field] !== undefined) out[field] = fields[field];
+  }
+  return err.cause === undefined ? out : { ...out, cause: databaseError(err.cause) };
 }
