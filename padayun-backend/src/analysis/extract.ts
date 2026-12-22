@@ -120,6 +120,27 @@ function textOf(node: Node): string {
 }
 
 /**
+ * How much a deck may unpack to. A .pptx is a zip, so 32 MB uploaded can
+ * inflate to far more, and officeparser builds every XML element in
+ * memory: these stop a zip bomb before it fills the worker's heap, at
+ * sizes no real deck under the upload cap reaches (most of a big deck is
+ * pictures, stored near their zipped size, and nothing here keeps them).
+ */
+const SLIDES_LIMITS = {
+  maxUncompressedBytes: 160 * 1024 * 1024,
+  maxZipEntries: 5_000,
+  maxXmlElements: 500_000,
+  maxTableCells: 100_000,
+  maxRawContentLength: 4 * 1024 * 1024,
+  maxRepeatedContent: 1_000_000,
+};
+const LIMIT_CODES = new Set([
+  "ZIP_SIZE_LIMIT_EXCEEDED",
+  "ZIP_ENTRY_COUNT_LIMIT_EXCEEDED",
+  "XML_ELEMENT_LIMIT_EXCEEDED",
+]);
+
+/**
  * Each slide's number and text, speaker notes included, in slide order.
  * Nothing that would reach out: no OCR, no images, no assets from a CDN.
  */
@@ -132,8 +153,11 @@ async function slideTexts(bytes: Uint8Array): Promise<{ number: number; text: st
       extractAttachments: false,
       allowRemoteAssets: false,
       ignoreComments: true,
+      decompressionLimits: SLIDES_LIMITS,
     });
   } catch (err) {
+    const code = (err as { officeIssue?: { code?: string } }).officeIssue?.code;
+    if (code && LIMIT_CODES.has(code)) throw new AnalysisFailure("too_long", { cause: err });
     throw new AnalysisFailure("slides_invalid", { cause: err });
   }
   return (ast.content as Node[])

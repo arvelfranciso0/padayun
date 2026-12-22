@@ -237,8 +237,15 @@ export function pdfWithPages(pages: number, { encrypted = false }: { encrypted?:
   return new TextEncoder().encode(pdf);
 }
 
-/** A .pptx deck with one slide per entry, each holding that text (an empty string makes a slide with none). */
-export function slidesFile(texts: string[]): Uint8Array<ArrayBuffer> {
+/**
+ * A .pptx deck with one slide per entry, each holding that text (an empty
+ * string makes a slide with none). `extra` adds raw parts to the zip, and
+ * `slideXml` replaces a slide's body, for decks built to be hostile.
+ */
+export function slidesFile(
+  texts: string[],
+  { extra = {}, slideXml = {} }: { extra?: Record<string, string>; slideXml?: Record<number, string> } = {},
+): Uint8Array<ArrayBuffer> {
   const ns =
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
   const slide = (text: string) =>
@@ -262,9 +269,9 @@ export function slidesFile(texts: string[]): Uint8Array<ArrayBuffer> {
     "ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${texts.map((_, i) => rel(`rId${i + 2}`, "slide", `slides/slide${i + 1}.xml`)).join("")}</Relationships>`,
   };
   texts.forEach((text, i) => {
-    entries[`ppt/slides/slide${i + 1}.xml`] = slide(text);
+    entries[`ppt/slides/slide${i + 1}.xml`] = slideXml[i] ?? slide(text);
   });
-  return storedZip(entries);
+  return storedZip({ ...entries, ...extra });
 }
 
 /** Puts bytes at a key the way an upload does (a signed PUT): for tests that need a stored file without the upload flow. */

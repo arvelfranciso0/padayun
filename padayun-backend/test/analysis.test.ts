@@ -1,3 +1,4 @@
+import type { Database } from "../src/db/index.js";
 import { randomUUID } from "node:crypto";
 
 import { Queue, QueueEvents } from "bullmq";
@@ -91,6 +92,7 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
   let files: Awaited<ReturnType<typeof testStorage>>;
   let app: ReturnType<typeof createApp>;
   let queue: ReturnType<typeof fakeQueue>;
+  let mail: ReturnType<typeof captureMailer>;
   /** The time the API stamps on a consent: tests move it to ask again. */
   let clock: Date;
   /** Two students. B is the one trying to reach A's files. */
@@ -103,7 +105,7 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
     database = createDatabase(url!);
     await database.db.execute(sql`truncate "user", verification, rate_limit, auth_code_send, auth_code_failure cascade`);
     files = await testStorage();
-    const mail = captureMailer();
+    mail = captureMailer();
     queue = fakeQueue();
     app = createApp({
       config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
@@ -281,6 +283,34 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
       expect(full.body.error.message).toMatch(/already have 10 files/);
     });
 
+    it("makes a second request wait for the first, so two at once can't both take the last place", async () => {
+      for (let i = 0; i < MAX_IN_PROGRESS - 1; i++) await uploadedFile({ status: "queued", analysisRequestedAt: new Date(), store: false });
+      const one = await uploadedFile();
+      const two = await uploadedFile();
+      const [mika] = await database.db.select({ id: user.id }).from(user).where(eq(user.email, "mika@uni.edu"));
+      const limit = { maxInProgress: MAX_IN_PROGRESS };
+
+      // The first request has counted and queued its file but not committed yet when the second arrives.
+      let firstIn!: () => void;
+      let commit!: () => void;
+      const counted = new Promise<void>((r) => (firstIn = r));
+      const holding = new Promise<void>((r) => (commit = r));
+      const first = database.db.transaction(async (tx) => {
+        const result = await createAnalysisRepository(tx as unknown as Database).request(mika!.id, topicId, [one.id], new Date(), limit);
+        firstIn();
+        await holding;
+        return result;
+      });
+      await counted;
+      const second = createAnalysisRepository(database.db).request(mika!.id, topicId, [two.id], new Date(), limit);
+      await new Promise((r) => setTimeout(r, 150));
+      commit();
+
+      expect(await first).toMatchObject({ queued: [expect.objectContaining({ id: one.id })] });
+      expect(await second).toEqual({ room: 0 });
+      expect((await rowOf(two.id))?.status).toBeNull();
+    });
+
     it("says so, and marks the file failed with a fix, when the queue can't take the job", async () => {
       const file = await uploadedFile();
       queue.fail(true);
@@ -296,9 +326,11 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
       const mine = await uploadedFile();
       const [jo] = await database.db.select({ id: user.id }).from(user).where(eq(user.email, "jo@uni.edu"));
 
-      const queued = await createAnalysisRepository(database.db).request(jo!.id, topicId, [mine.id], new Date());
+      const result = await createAnalysisRepository(database.db).request(jo!.id, topicId, [mine.id], new Date(), {
+        maxInProgress: MAX_IN_PROGRESS,
+      });
 
-      expect(queued).toEqual([]);
+      expect(result).toEqual({ queued: [] });
       expect((await rowOf(mine.id))?.status).toBeNull();
     });
 
@@ -438,8 +470,27 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
 
       expect(await run(data)).toBe("skipped");
       expect(await database.db.select().from(section)).toEqual([]);
-      // What was spent still counts towards the budget.
-      expect(await database.db.select().from(analysisRun)).toHaveLength(2);
+      // The second, billed pass never runs; what the first spent still counts.
+      expect(analyser.concepts).not.toHaveBeenCalled();
+      expect(await database.db.select().from(analysisRun)).toHaveLength(1);
+    });
+
+    it("still counts the spend when the student deletes their account while Claude reads the file", async () => {
+      const gone = await signedIn(app, mail, "gone@uni.edu", "Sam Cruz");
+      const [goneUser] = await database.db.select({ id: user.id }).from(user).where(eq(user.email, "gone@uni.edu"));
+      const theirTopic = await newTopic(gone);
+      const file = await uploadedFile({ onTopic: theirTopic, owner: goneUser!.id });
+      const res = await ask([file.id], gone, theirTopic);
+      expect(res.status).toBe(202);
+      analyser.sections.mockImplementationOnce(async () => {
+        await database.db.delete(user).where(eq(user.id, goneUser!.id));
+        return { outcome: "mapped", sections: SECTIONS, usage: USAGE };
+      });
+
+      expect(await run(queue.added.at(-1)!.data)).toBe("skipped");
+      const runs = await database.db.select().from(analysisRun);
+      expect(runs).toEqual([expect.objectContaining({ userId: null, materialId: file.id, costMicros: 125_000 })]);
+      expect(await createAnalysisRepository(database.db).spentToday()).toBe(125_000);
     });
 
     it("fails with a fix that says analysis isn't set up, when the server has no key", async () => {

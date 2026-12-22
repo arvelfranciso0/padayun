@@ -95,6 +95,8 @@ export async function analyseMaterial(
     await record("sections", outline.usage);
     if (outline.outcome !== "mapped") return await fail(new AnalysisFailure(outline.outcome));
 
+    // The file may have been deleted, or asked again, while Claude read it: don't pay for a second pass.
+    if (!(await analysis.stillMapping(target.id, requestedAt))) return "skipped";
     pass = "concepts";
     const { concepts, usage } = await analyser.concepts(file, outline.sections);
     await record("concepts", usage);

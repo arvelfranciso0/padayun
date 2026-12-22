@@ -2,7 +2,7 @@ import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql, sum } fro
 
 import type { ConceptDraft, SectionDraft } from "../analysis/analyser.js";
 import type { Database } from "../db/index.js";
-import { analysisRun, concept, material, section, topic } from "../db/schema/index.js";
+import { analysisRun, concept, material, section, topic, user } from "../db/schema/index.js";
 
 export type MaterialStatus = NonNullable<typeof material.$inferSelect.status>;
 export const IN_PROGRESS: MaterialStatus[] = ["queued", "reading", "mapping"];
@@ -43,32 +43,45 @@ export function createAnalysisRepository(db: Database) {
     /**
      * Records the student's consent to analyse these materials and queues
      * them: only uploaded ones on this topic of theirs that aren't analysed
-     * or in progress (a failed one may be asked again). Returns those it queued.
+     * or in progress (a failed one may be asked again).
+     *
+     * Holds the student to `maxInProgress` files in progress at once. The
+     * count, the check and the update share one transaction under a lock
+     * per student, so two requests at once can't both pass the count and
+     * together go over it. Returns the rows it queued, or, when they would
+     * go over, how many more it would take (`room`) and queues nothing.
      */
-    async request(userId: string, topicId: string, ids: string[], at: Date) {
-      return db
-        .update(material)
-        .set({ analysisRequestedAt: at, status: "queued", failMessage: null, updatedAt: sql`now()` })
-        .where(
-          and(
-            inArray(material.id, ids),
-            eq(material.topicId, topicId),
-            inArray(material.id, ownedMaterialIds(userId)),
-            isNotNull(material.storageKey),
-            or(isNull(material.status), eq(material.status, "failed")),
-          ),
-        )
-        .returning();
-    },
-
-    /** How many of the student's materials are being analysed or wait to be. */
-    async inProgress(userId: string): Promise<number> {
-      const [row] = await db
-        .select({ n: count() })
-        .from(material)
-        .innerJoin(topic, eq(topic.id, material.topicId))
-        .where(and(eq(topic.userId, userId), inArray(material.status, IN_PROGRESS)));
-      return row?.n ?? 0;
+    async request(
+      userId: string,
+      topicId: string,
+      ids: string[],
+      at: Date,
+      { maxInProgress }: { maxInProgress: number },
+    ): Promise<{ queued: (typeof material.$inferSelect)[] } | { room: number }> {
+      const eligible = and(
+        inArray(material.id, ids),
+        eq(material.topicId, topicId),
+        inArray(material.id, ownedMaterialIds(userId)),
+        isNotNull(material.storageKey),
+        or(isNull(material.status), eq(material.status, "failed")),
+      );
+      return db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`analysis-request:${userId}`}, 0))`);
+        const [busy] = await tx
+          .select({ n: count() })
+          .from(material)
+          .innerJoin(topic, eq(topic.id, material.topicId))
+          .where(and(eq(topic.userId, userId), inArray(material.status, IN_PROGRESS)));
+        const [asked] = await tx.select({ n: count() }).from(material).where(eligible);
+        const room = maxInProgress - (busy?.n ?? 0);
+        if ((asked?.n ?? 0) > room) return { room: Math.max(room, 0) };
+        const queued = await tx
+          .update(material)
+          .set({ analysisRequestedAt: at, status: "queued", failMessage: null, updatedAt: sql`now()` })
+          .where(eligible)
+          .returning();
+        return { queued };
+      });
     },
 
     async findTarget(id: string): Promise<AnalysisTarget | undefined> {
@@ -134,8 +147,25 @@ export function createAnalysisRepository(db: Database) {
       });
     },
 
+    /**
+     * Records what a call cost. The money is spent whatever happened since,
+     * so the row is written even if the account was deleted meanwhile: the
+     * owner is looked up as the row goes in, and is null if gone. Otherwise
+     * the foreign key would refuse it, and the spend would never count
+     * towards the day's overall cap.
+     */
     async recordRun(run: typeof analysisRun.$inferInsert) {
-      await db.insert(analysisRun).values(run);
+      const owner = run.userId ? sql`(select ${user.id} from ${user} where ${user.id} = ${run.userId})` : null;
+      await db.insert(analysisRun).values({ ...run, userId: owner });
+    },
+
+    /** Whether this request is still the material's current one and still mapping: checked before another billed call. */
+    async stillMapping(id: string, requestedAt: Date): Promise<boolean> {
+      const [row] = await db
+        .select({ id: material.id })
+        .from(material)
+        .where(and(forRequest(id, requestedAt), eq(material.status, "mapping")));
+      return !!row;
     },
 
     /** Spend in millionths of a dollar over the last day: one student's, or everyone's. */

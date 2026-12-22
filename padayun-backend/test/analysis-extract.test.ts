@@ -79,6 +79,17 @@ describe("prepare", () => {
     expect(failure.kind).toBe("slides_empty");
   });
 
+  it("stops a deck built to unpack too far, before it fills memory", async () => {
+    const parts = Object.fromEntries(Array.from({ length: 5_001 }, (_, i) => [`ppt/media/x${i}.bin`, "x"]));
+    const tooManyParts = await failureOf(prepare(slidesFile(["Real words"], { extra: parts }), PPTX));
+    expect(tooManyParts.kind).toBe("too_long");
+
+    const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    const empties = `<?xml version="1.0"?><p:sld ${ns}><p:cSld><p:spTree>${"<a:br/>".repeat(600_000)}</p:spTree></p:cSld></p:sld>`;
+    const tooManyElements = await failureOf(prepare(slidesFile(["x"], { slideXml: { 0: empties } }), PPTX));
+    expect(tooManyElements.kind).toBe("too_long");
+  });
+
   it("says a zip that isn't a deck can't be opened as slides", async () => {
     const failure = await failureOf(prepare(FILES.zip, PPTX));
 

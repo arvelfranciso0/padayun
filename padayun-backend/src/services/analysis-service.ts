@@ -53,19 +53,21 @@ export function createAnalysisService({
       if ((await analysis.spentToday(userId)) >= budgets.perUserUsd * 1_000_000) {
         throw new HttpError(429, "analysis_budget", "You’ve used today’s analysis allowance. Try again tomorrow.");
       }
-      const room = MAX_IN_PROGRESS - (await analysis.inProgress(userId));
-      if (ids.length > room) {
+      const requestedAt = now();
+      const result = await analysis.request(userId, topicId, ids, requestedAt, { maxInProgress: MAX_IN_PROGRESS });
+      if ("room" in result) {
+        const { room } = result;
         throw new HttpError(
           429,
           "analysis_busy",
-          room <= 0
+          room === 0
             ? `You already have ${MAX_IN_PROGRESS} files being analysed. Wait for those to finish, then try again.`
             : `You can send ${room} more file${room === 1 ? "" : "s"} for analysis right now. Pick fewer, or wait for the others to finish.`,
         );
       }
 
-      const requestedAt = now();
-      const queued = await analysis.request(userId, topicId, ids, requestedAt);
+      // Jobs go on the queue only once the consent is committed, so a job never finds a row that isn't queued yet.
+      const { queued } = result;
       const unqueued: string[] = [];
       for (const row of queued) {
         try {
