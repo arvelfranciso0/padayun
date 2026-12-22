@@ -329,7 +329,8 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
     secret: settings.secret,
     baseURL: settings.baseURL,
     database: drizzleAdapter(db, { provider: "pg", schema, transaction: true }),
-    // The Expo plugin adds exp:// (Expo Go) itself, in development only.
+    // The Expo plugin adds exp:// (Expo Go) itself, but only when
+    // process.env.NODE_ENV is exactly "development": unset is not enough.
     trustedOrigins: [APP_ORIGIN, ...settings.webOrigins],
     disabledPaths: DISABLED_PATHS,
     telemetry: { enabled: false },
