@@ -8,13 +8,22 @@ import { Sora_600SemiBold, Sora_700Bold } from '@expo-google-fonts/sora';
 import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useColorScheme } from 'react-native';
 
 import { Colors } from '@/constants/theme';
+import { authClient } from '@/lib/auth';
 
 SplashScreen.preventAutoHideAsync();
 
+/**
+ * Fonts, theme, and the session gate.
+ *
+ * `(app)` and `(modal)` are only reachable with a session (`Stack.Protected`):
+ * signed out, the router falls back to `(auth)`, whose first screen is login.
+ * `(auth)` itself stays open while signed in, because the verify screen also
+ * confirms a new email from Edit profile. `legal` is open to everyone.
+ */
 export default function RootLayout() {
   const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
   const palette = Colors[scheme];
@@ -29,13 +38,27 @@ export default function RootLayout() {
     DMMono_500Medium,
   });
 
+  // On iOS and Android a returning user's session comes from SecureStore at
+  // once. Only wait on the network when there's nothing cached: offline, the
+  // cached session carries on, and only the server's 401 ends it.
+  //
+  // Only the first check holds the splash. Later refreshes (after sign-up,
+  // login, on focus) report `isPending` again while signed out, and
+  // unmounting the navigator for them would drop the user on its first
+  // screen. So once settled, it stays settled (React's "adjust state while
+  // rendering" pattern, guarded so it sets at most once).
+  const { data: session, isPending } = authClient.useSession();
+  const fontsReady = loaded || !!error;
+  const [sessionReady, setSessionReady] = useState(false);
+  if (!sessionReady && (!isPending || !!session)) setSessionReady(true);
+
   useEffect(() => {
-    if (loaded || error) {
+    if (fontsReady && sessionReady) {
       SplashScreen.hideAsync();
     }
-  }, [loaded, error]);
+  }, [fontsReady, sessionReady]);
 
-  if (!loaded && !error) {
+  if (!fontsReady || !sessionReady) {
     return null;
   }
 
@@ -58,8 +81,14 @@ export default function RootLayout() {
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: palette.paper },
-        }}
-      />
+        }}>
+        <Stack.Protected guard={!!session}>
+          <Stack.Screen name="(app)" />
+          <Stack.Screen name="(modal)" />
+        </Stack.Protected>
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="legal" />
+      </Stack>
     </ThemeProvider>
   );
 }

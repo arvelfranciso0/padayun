@@ -6,6 +6,8 @@ import { Header, PageScreen, PrimaryButton, Rise, Txt } from '@/components/pad';
 import { AuthField, AuthIntro, Check, EMAIL, PASSWORD_RULES, type TextInputHandle } from '@/components/pad/auth-screen';
 import { CODE_LENGTH, CodeInput, useResendTimer, type CodeInputHandle } from '@/components/pad/code-input';
 import { usePalette } from '@/hooks/use-theme';
+import { authClient } from '@/lib/auth';
+import { attempt, authMessage, type AuthError } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
 
 type Step = 'email' | 'code' | 'password' | 'done';
@@ -15,10 +17,11 @@ const ORDER: Step[] = ['email', 'code', 'password', 'done'];
  * Forgot password: email → code → new password → done, as local state on one
  * route so back steps through the flow instead of leaving it.
  *
- * Static build: any email gets a "code", any six digits pass. With Better Auth
- * this is the emailOTP plugin: `forgetPassword.emailOtp({ email })` to send,
- * `emailOtp.checkVerificationOtp({ type: 'forget-password' })` at the code step,
- * then `emailOtp.resetPassword({ email, otp, password })` on save.
+ * Better Auth's emailOTP plugin: `emailOtp.requestPasswordReset({ email })`
+ * sends the code (an unknown email gets the same answer and no email),
+ * `emailOtp.checkVerificationOtp({ type: 'forget-password' })` checks it at the
+ * code step without using it up, and `emailOtp.resetPassword` saves. A reset
+ * logs out every device.
  */
 export default function ForgotPassword() {
   const p = usePalette();
@@ -32,6 +35,8 @@ export default function ForgotPassword() {
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [tried, setTried] = useState<Partial<Record<Step, boolean>>>({});
   const [resent, setResent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
   const codeRef = useRef<CodeInputHandle>(null);
   const confirmRef = useRef<TextInputHandle>(null);
@@ -47,6 +52,7 @@ export default function ForgotPassword() {
   const show = (field: string, error: string | undefined) => (tried[step] || touched[field] ? error : undefined);
 
   const back = () => {
+    setFailure(null);
     const i = ORDER.indexOf(step);
     if (step === 'email' || step === 'done') goBack('/login');
     else setStep(ORDER[i - 1]);
@@ -62,38 +68,71 @@ export default function ForgotPassword() {
     return () => sub.remove();
   }, [step]);
 
-  const next = () => {
+  /** Runs one step's call with the button busy; returns whether it worked, showing why not. */
+  const run = async (call: () => Promise<{ error: AuthError }>) => {
+    setBusy(true);
+    setFailure(null);
+    const error = await attempt(call);
+    setBusy(false);
+    if (error) setFailure(authMessage(error));
+    return error;
+  };
+
+  const sendCode = () => run(() => authClient.emailOtp.requestPasswordReset({ email: email.trim() }));
+
+  const next = async () => {
     setTried((t) => ({ ...t, [step]: true }));
+    if (busy) return;
     if (step === 'email' && !emailError) {
+      if (await sendCode()) return;
       setCode('');
       timer.restart();
       setResent(false);
       setStep('code');
     } else if (step === 'code' && code.length === CODE_LENGTH) {
+      const error = await run(() =>
+        authClient.emailOtp.checkVerificationOtp({ email: email.trim(), type: 'forget-password', otp: code }),
+      );
+      if (error) {
+        if (error.code === 'OTP_EXPIRED' || error.code === 'TOO_MANY_ATTEMPTS') setCode('');
+        return;
+      }
       setStep('password');
     } else if (step === 'password' && !passwordError && !confirmError) {
+      const error = await run(() => authClient.emailOtp.resetPassword({ email: email.trim(), otp: code, password }));
+      if (error) {
+        // The code ran out between the two steps: go back for a new one, keeping the message.
+        if (error.code === 'OTP_EXPIRED' || error.code === 'INVALID_OTP' || error.code === 'TOO_MANY_ATTEMPTS') {
+          setCode('');
+          setStep('code');
+        }
+        return;
+      }
       setStep('done');
     } else if (step === 'done') {
       goBack('/login');
     }
   };
 
-  const resend = () => {
+  const resend = async () => {
     setCode('');
     timer.restart();
-    setResent(true);
     codeRef.current?.focus();
+    if (await sendCode()) return;
+    setResent(true);
   };
 
-  const cta: Record<Step, { label: string; disabled?: boolean }> = {
-    email: { label: 'Send code' },
-    code:
-      code.length === CODE_LENGTH
-        ? { label: 'Continue' }
-        : { label: `Enter the ${CODE_LENGTH}-digit code`, disabled: true },
-    password: { label: 'Save new password' },
-    done: { label: 'Back to log in' },
-  };
+  const cta: Record<Step, { label: string; disabled?: boolean }> = busy
+    ? { email: { label: 'Sending…' }, code: { label: 'Checking…' }, password: { label: 'Saving…' }, done: { label: '' } }
+    : {
+        email: { label: 'Send code' },
+        code:
+          code.length === CODE_LENGTH
+            ? { label: 'Continue' }
+            : { label: `Enter the ${CODE_LENGTH}-digit code`, disabled: true },
+        password: { label: 'Save new password' },
+        done: { label: 'Back to log in' },
+      };
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -105,7 +144,7 @@ export default function ForgotPassword() {
             onBack={back}
           />
         }
-        footer={<PrimaryButton label={cta[step].label} disabled={cta[step].disabled} onPress={next} />}
+        footer={<PrimaryButton label={cta[step].label} disabled={busy || cta[step].disabled} onPress={next} />}
         contentStyle={{ paddingHorizontal: 22, paddingTop: 12 }}>
         <Rise key={step} style={{ gap: 24 }}>
           {step === 'email' ? (
@@ -145,7 +184,10 @@ export default function ForgotPassword() {
               </AuthIntro>
               <CodeInput
                 value={code}
-                onChange={setCode}
+                onChange={(next) => {
+                  setCode(next);
+                  setFailure(null);
+                }}
                 onSubmit={next}
                 inputRef={codeRef}
                 label="Reset code"
@@ -223,12 +265,18 @@ export default function ForgotPassword() {
             </>
           ) : null}
 
+          {failure ? (
+            <Txt size={13} lh={18} color={p.flare} accessibilityLiveRegion="polite" style={{ textAlign: 'center' }}>
+              {failure}
+            </Txt>
+          ) : null}
+
           {step === 'done' ? (
             <View style={{ paddingTop: 40 }}>
               <AuthIntro
                 icon="check"
                 title="Password updated"
-                body="Log in with your new password. Your topics and plan are where you left them."
+                body="Log in with your new password. You’ve been logged out everywhere else. Your topics and plan are where you left them."
               />
             </View>
           ) : null}

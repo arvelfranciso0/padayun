@@ -15,7 +15,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Radius, Type } from '@/constants/theme';
 import { COVERS } from '@/data/images';
+import { useAfterSignIn } from '@/hooks/use-after-sign-in';
 import { usePalette } from '@/hooks/use-theme';
+import { authClient } from '@/lib/auth';
+import { attempt, authMessage } from '@/lib/auth-errors';
+import { holdPassword } from '@/lib/held-password';
 
 import { Card, Divider, Kicker, Logo, Rise, Txt } from './base';
 import { GhostButton, PrimaryButton } from './controls';
@@ -38,6 +42,11 @@ type Field = 'name' | 'email' | 'password' | 'confirm';
 /**
  * Log in and sign up share one composition. Errors appear once a field has been
  * left (or on submit), never while the user is still typing into it.
+ *
+ * Sign-up creates the account with no session (padayun-backend requires a
+ * verified email) and goes on to the code. Login with an unverified email
+ * sends a fresh code and goes there too. Either way the typed password is
+ * held in memory for the verify step, which must send it.
  */
 export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
   const p = usePalette();
@@ -46,12 +55,18 @@ export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
   const [values, setValues] = useState<Record<Field, string>>({ name: '', email: '', password: '', confirm: '' });
   const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const goIn = useAfterSignIn();
 
   const emailRef = useRef<TextInputHandle>(null);
   const passwordRef = useRef<TextInputHandle>(null);
   const confirmRef = useRef<TextInputHandle>(null);
 
-  const set = (field: Field) => (text: string) => setValues((v) => ({ ...v, [field]: text }));
+  const set = (field: Field) => (text: string) => {
+    setValues((v) => ({ ...v, [field]: text }));
+    setFailure(null);
+  };
   const blur = (field: Field) => () => setTouched((t) => ({ ...t, [field]: true }));
 
   const errors: Partial<Record<Field, string>> = {};
@@ -70,14 +85,43 @@ export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
   const shown = (field: Field) => (submitted || touched[field] ? errors[field] : undefined);
   const valid = Object.keys(errors).length === 0;
 
-  const submit = () => {
+  const submit = async () => {
     setSubmitted(true);
-    if (!valid) return;
+    if (!valid || busy) return;
+    setBusy(true);
+    setFailure(null);
+    const email = values.email.trim();
+    const { password } = values;
+
     if (isSignup) {
-      router.push({ pathname: '/verify', params: { email: values.email.trim() } });
-    } else {
-      router.replace('/');
+      // A taken email is answered like a new one (the server can't say it's taken).
+      const error = await attempt(() => authClient.signUp.email({ name: values.name.trim(), email, password }));
+      setBusy(false);
+      if (error) {
+        setFailure(authMessage(error));
+        return;
+      }
+      holdPassword(email, password);
+      router.push({ pathname: '/verify', params: { email } });
+      return;
     }
+
+    const error = await attempt(() => authClient.signIn.email({ email, password }));
+    if (error?.code === 'EMAIL_NOT_VERIFIED') {
+      holdPassword(email, password);
+      // If this is refused (too many codes), the verify screen's resend says so.
+      await attempt(() => authClient.emailOtp.sendVerificationOtp({ email, type: 'email-verification' }));
+      setBusy(false);
+      router.push({ pathname: '/verify', params: { email, from: 'login' } });
+      return;
+    }
+    if (error) {
+      setBusy(false);
+      setFailure(authMessage(error));
+      return;
+    }
+    // Stays busy until the session arrives and Home replaces this screen.
+    goIn('/');
   };
 
   return (
@@ -267,10 +311,15 @@ export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
                 <Txt size={13} color={p.flare} accessibilityLiveRegion="polite">
                   {isSignup ? 'Check the fields marked above.' : 'Check your email and password.'}
                 </Txt>
+              ) : failure ? (
+                <Txt size={13} lh={18} color={p.flare} accessibilityLiveRegion="polite">
+                  {failure}
+                </Txt>
               ) : null}
 
               <PrimaryButton
-                label={isSignup ? 'Create account' : 'Log in'}
+                label={busy ? (isSignup ? 'Creating your account…' : 'Logging in…') : isSignup ? 'Create account' : 'Log in'}
+                disabled={busy}
                 onPress={submit}
                 style={{ marginTop: 5 }}
               />

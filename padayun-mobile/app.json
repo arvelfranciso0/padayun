@@ -40,7 +40,8 @@
           "cameraPermission": "Padayon uses the camera only when you take a profile picture.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,

@@ -51,7 +51,13 @@ jobs:
         run: npm run lint
 
       # Bundles every route: catches what type-checks but won't build.
+      # A release bundle refuses to build without an https API address
+      # (src/lib/auth.ts). This export is a build check and is never
+      # deployed, so a reserved .invalid host satisfies it and can't resolve.
+      # A real deploy step must set the actual address instead.
       - name: Web export
+        env:
+          EXPO_PUBLIC_API_URL: https://api.padayun.invalid
         run: npx expo export --platform web --output-dir dist
 
       # EAS build/update goes here, gated to pushes on main, once an EXPO_TOKEN secret exists:

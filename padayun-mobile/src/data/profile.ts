@@ -1,4 +1,5 @@
-import { USER } from './fixtures';
+import { authClient } from '@/lib/auth';
+
 import { createStore } from './store';
 
 export type Profile = {
@@ -11,21 +12,56 @@ export type Profile = {
 };
 
 /**
- * The signed-in profile, in memory for this session so an edit shows up on
- * Account and Home at once. Static stand-in: it resets on reload. With the
- * backend this becomes a TanStack Query read of Better Auth's session user,
- * and `updateProfile` becomes `updateUser` (name, image) / `changeEmail` (email).
- * The photo would then be uploaded on save; until then it never leaves the phone.
+ * Edits made on Edit profile and the change-email screen, laid over the
+ * signed-in user for this session only. Those screens aren't wired to the
+ * backend yet (`updateUser` / `changeEmail` come with the account flows), so
+ * an edit shows at once on Account and Home but isn't saved. The photo never
+ * leaves the phone.
+ *
+ * The edits carry the id of the user who made them and are shown only to
+ * that user. A session can end without a tap on Log out (expired, or a
+ * password reset logs out everywhere), so clearing on logout alone could let
+ * the next person to sign in on this phone see them.
  */
-const store = createStore<Profile>({
-  name: USER.name,
-  preferredName: USER.preferredName,
-  email: USER.email,
-  photo: null,
-});
+type Edits = { owner: string | null; patch: Partial<Profile> };
+const edits = createStore<Edits>({ owner: null, patch: {} });
 
-export const useProfile = store.use;
-export const updateProfile = store.update;
+/** The signed-in profile: Better Auth's session user, plus this user's unsaved edits. */
+export function useProfile(): Profile {
+  const { data } = authClient.useSession();
+  const local = edits.use();
+  const user = data?.user;
+  const name = user?.name ?? '';
+  const mine = user && local.owner === user.id ? local.patch : {};
+
+  return {
+    name,
+    preferredName: user?.preferredName || firstName(name),
+    email: user?.email ?? '',
+    photo: null,
+    ...mine,
+  };
+}
+
+/** Records an edit for the user signed in now. With no session it does nothing. */
+export function useUpdateProfile() {
+  const { data } = authClient.useSession();
+  const owner = data?.user.id ?? null;
+
+  return (patch: Partial<Profile>) => {
+    if (!owner) return;
+    const current = edits.get();
+    edits.set({ owner, patch: current.owner === owner ? { ...current.patch, ...patch } : patch });
+  };
+}
+
+/** On logout: drop the edits straight away, not only hide them. */
+export const clearProfileEdits = () => edits.set({ owner: null, patch: {} });
+
+/** Home's fallback greeting when no preferred name was given. */
+function firstName(name: string) {
+  return name.trim().split(/\s+/)[0] ?? '';
+}
 
 /** The avatar letter. */
 export function initialOf(name: string) {
