@@ -17,11 +17,26 @@ const kind = z.enum(topicKind.enumValues, {
   error: "Pick a kind: exam, discussion, presentation, assignment, certification or personal.",
 });
 
+/**
+ * Control characters (C0, DEL, C1). Postgres `text` can't hold NUL at all, so
+ * without this a "\u0000" would get past validation and fail in the query.
+ */
+const CONTROL_CHARACTER = /\p{Cc}/u;
+
+/**
+ * Something that renders: a letter, digit, punctuation mark or symbol. trim()
+ * leaves zero-width characters (U+200B and kin) alone, so a name of only those
+ * would otherwise be stored and show as a blank topic.
+ */
+const VISIBLE_CHARACTER = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
 const name = z
   .string({ error: `Give it a name, up to ${TOPIC_NAME_MAX} characters.` })
   .trim()
   .min(1, { error: "Give it a name, whatever your lecturer calls it." })
-  .max(TOPIC_NAME_MAX, { error: `Keep the name to ${TOPIC_NAME_MAX} characters.` });
+  .max(TOPIC_NAME_MAX, { error: `Keep the name to ${TOPIC_NAME_MAX} characters.` })
+  .refine((s) => !CONTROL_CHARACTER.test(s), { error: "Use letters, numbers and punctuation in the name." })
+  .refine((s) => VISIBLE_CHARACTER.test(s), { error: "Give it a name, whatever your lecturer calls it." });
 
 const deadline = z
   .string({ error: "Give the deadline as a date, like 2027-03-14." })
@@ -44,8 +59,10 @@ const restWeekdays = z
       .max(6, { error: "Rest days are weekdays from 0 (Sunday) to 6 (Saturday)." }),
     { error: "Rest days are a list of weekdays, 0 (Sunday) to 6 (Saturday)." },
   )
-  .max(6, { error: "Leave at least one night a week to study." })
+  // Uniqueness first, so seven copies of Sunday hear about the repeat rather
+  // than being told they took the whole week off.
   .refine((days) => new Set(days).size === days.length, { error: "List each rest day once." })
+  .max(6, { error: "Leave at least one night a week to study." })
   .transform((days) => days.toSorted((a, b) => a - b));
 
 /**

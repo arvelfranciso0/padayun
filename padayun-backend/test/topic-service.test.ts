@@ -56,7 +56,12 @@ describe("the deadline window", () => {
     expect(await refusal(create("2026-12-20"))).toBe("deadline_in_past");
   });
 
-  it("refuses more than two years out", async () => {
-    expect(await refusal(create("2028-12-23"))).toBe("deadline_too_far");
+  it("allows two years from Manila's date, which is already the 23rd", async () => {
+    // 07:30 on the 23rd in Manila: two years from their today is 2028-12-23.
+    await expect(create("2028-12-23")).resolves.toMatchObject({ deadline: "2028-12-23" });
+  });
+
+  it("refuses more than two years and a day out", async () => {
+    expect(await refusal(create("2028-12-24"))).toBe("deadline_too_far");
   });
 });

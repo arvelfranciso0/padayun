@@ -15,7 +15,13 @@ import { captureMailer, signedIn, testAuth, testDatabaseUrl as url, WEB_ORIGIN }
 
 type Client = Awaited<ReturnType<typeof signedIn>>;
 
-const TODAY = utcDate(new Date());
+/**
+ * One moment for the whole file, handed to the app as its clock, so the
+ * service's "today" and the dates below can't drift apart if a run crosses
+ * UTC midnight.
+ */
+const NOW = new Date();
+const TODAY = utcDate(NOW);
 const IN_A_MONTH = addDays(TODAY, 30);
 const FIELDS = ["createdAt", "deadline", "id", "kind", "minutesPerNight", "name", "restWeekdays", "updatedAt"];
 const MIKA = "mika@uni.edu";
@@ -37,6 +43,7 @@ describe.skipIf(!url)("topics", () => {
       checks: { database: database.ping },
       auth: testAuth(database.db, mail.mailer),
       db: database.db,
+      now: () => NOW,
     });
     a = await signedIn(app, mail, MIKA, "Mika Larsen");
     b = await signedIn(app, mail, JO, "Jo Reyes");
@@ -101,6 +108,10 @@ describe.skipIf(!url)("topics", () => {
       ["no name", { kind: "exam", deadline: IN_A_MONTH }],
       ["a blank name", { ...midterm, name: "   " }],
       ["a name over 120 characters", { ...midterm, name: "x".repeat(121) }],
+      ["a NUL in the name", { ...midterm, name: "BIO\u0000101" }],
+      ["a name of only NUL", { ...midterm, name: "\u0000" }],
+      ["a control character in the name", { ...midterm, name: "BIO\u001B101" }],
+      ["a name of only zero-width spaces", { ...midterm, name: "\u200B\u200B" }],
       ["no deadline", { kind: "exam", name: "BIO 101" }],
       ["a date that doesn't exist", { ...midterm, deadline: "2027-02-29" }],
       ["a date in another format", { ...midterm, deadline: "03/14/2027" }],
@@ -124,6 +135,31 @@ describe.skipIf(!url)("topics", () => {
       expect(await rows()).toEqual([]);
     });
 
+    it("keeps names in other scripts and with emoji", async () => {
+      const res = await create(a, { ...midterm, name: "Kasaysayan ng Pilipinas — 歴史 📚" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.topic.name).toBe("Kasaysayan ng Pilipinas — 歴史 📚");
+    });
+
+    it("says a week of repeated rest days is a repeat, not a week off", async () => {
+      const res = await create(a, { ...midterm, restWeekdays: [0, 0, 0, 0, 0, 0, 0] });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toBe("List each rest day once.");
+    });
+
+    it("names an unknown field only when it looks like a field name", async () => {
+      const plain = await create(a, { ...midterm, userId: "someone-else" });
+      const markup = await create(a, { ...midterm, "<script>alert(1)</script>": 1 });
+
+      expect(plain.body.error.message).toContain("userId");
+      expect(markup.status).toBe(400);
+      expect(markup.body.error.code).toBe("invalid_request");
+      expect(markup.body.error.message).not.toContain("<");
+      expect(markup.body.error.message).not.toContain("script");
+    });
+
     it("refuses a body that isn't JSON at all", async () => {
       const res = await a.post("/api/topics").set("Content-Type", "application/json").send("{kind:");
 
@@ -140,11 +176,13 @@ describe.skipIf(!url)("topics", () => {
       expect(before.body.error.code).toBe("deadline_in_past");
     });
 
-    it("allows two years out but not a day more", async () => {
+    it("allows two years out and a day more (the student may be a time zone ahead) but not two", async () => {
       const twoYears = await create(a, { ...midterm, deadline: addYears(TODAY, 2) });
-      const further = await create(a, { ...midterm, deadline: addDays(addYears(TODAY, 2), 1) });
+      const dayMore = await create(a, { ...midterm, deadline: addDays(addYears(TODAY, 2), 1) });
+      const further = await create(a, { ...midterm, deadline: addDays(addYears(TODAY, 2), 2) });
 
       expect(twoYears.status).toBe(201);
+      expect(dayMore.status).toBe(201);
       expect(further.status).toBe(400);
       expect(further.body.error.code).toBe("deadline_too_far");
     });
@@ -161,6 +199,17 @@ describe.skipIf(!url)("topics", () => {
       expect(res.status).toBe(200);
       expect(res.body.topics.map((t: { name: string }) => t.name)).toEqual(["Sooner", "Later"]);
       expect(Object.keys(res.body.topics[0]).sort()).toEqual(FIELDS);
+    });
+
+    it("breaks a tie on the deadline by creation, oldest first", async () => {
+      const deadline = addDays(TODAY, 20);
+      await created(a, { ...midterm, name: "First", deadline });
+      await created(a, { ...midterm, name: "Second", deadline });
+      await created(a, { ...midterm, name: "Third", deadline });
+
+      const res = await a.get("/api/topics");
+
+      expect(res.body.topics.map((t: { name: string }) => t.name)).toEqual(["First", "Second", "Third"]);
     });
 
     it("is an empty list before the first topic", async () => {
@@ -236,6 +285,9 @@ describe.skipIf(!url)("topics", () => {
     it.each([
       ["an empty body", {}],
       ["a blank name", { name: " " }],
+      ["a NUL in the name", { name: "BIO\u0000101" }],
+      ["a name of only NUL", { name: "\u0000" }],
+      ["a name of only zero-width spaces", { name: "\u200B" }],
       ["minutes off the step", { minutesPerNight: 47 }],
       ["every day off", { restWeekdays: [0, 1, 2, 3, 4, 5, 6] }],
       ["a new owner", { userId: "someone-else" }],

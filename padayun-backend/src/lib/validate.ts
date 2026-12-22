@@ -16,11 +16,15 @@ export function parseOr400<T extends z.ZodType>(schema: T, value: unknown): z.ou
   throw new HttpError(400, "invalid_request", issue ? messageFor(issue) : "That request isn’t valid.");
 }
 
+/** A key worth naming in a message: a plain identifier of reasonable length. */
+const FIELD_NAME = /^[A-Za-z0-9_]{1,40}$/;
+
 function messageFor(issue: z.core.$ZodIssue): string {
   if (issue.code === "unrecognized_keys") {
-    // Echoes the client's own key back, cut short so a huge one stays small.
-    const key = String(issue.keys[0] ?? "").slice(0, 40);
-    return `“${key}” isn’t something you can set here.`;
+    // Names the key only when it looks like a field name, so arbitrary client
+    // text (markup, a huge string) is never reflected back.
+    const key = String(issue.keys[0] ?? "");
+    return FIELD_NAME.test(key) ? `“${key}” isn’t something you can set here.` : "That field isn’t something you can set here.";
   }
   if (issue.path.length === 0 && issue.code === "invalid_type") {
     return "Send the request body as a JSON object.";

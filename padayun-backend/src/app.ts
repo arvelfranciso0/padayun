@@ -35,6 +35,7 @@ export function createApp({
   checks,
   auth,
   db,
+  now,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
   /** Dependency pings for GET /ready. Tests pass fakes. */
@@ -46,6 +47,8 @@ export function createApp({
    * routes needn't build one; without it the routes aren't mounted at all.
    */
   db?: Database;
+  /** The clock the services read "today" from. Tests pass a fixed one. */
+  now?: () => Date;
 }) {
   const app = express();
 
@@ -72,7 +75,8 @@ export function createApp({
   app.use(meRouter(auth));
   if (db) {
     // routes -> services -> repositories (CLAUDE.md §4).
-    app.use(topicsRouter({ auth, topics: createTopicService({ topics: createTopicRepository(db) }) }));
+    const topics = createTopicService({ topics: createTopicRepository(db), ...(now && { now }) });
+    app.use(topicsRouter({ auth, topics }));
   }
 
   app.use(notFound);

@@ -3,14 +3,16 @@ import { HttpError } from "../lib/http-error.js";
 import type { NewTopic, TopicChanges, TopicRepository, TopicRow } from "../repositories/topic-repository.js";
 
 /**
- * How far back a deadline may sit, in days before the server's UTC date. The
- * server can't know the user's local date: when it is already the 23rd in UTC,
- * it can still be the 22nd for someone west of Greenwich, and "today" for them
- * is not in the past.
+ * Days of slack on both ends of the deadline window, around the server's UTC
+ * date. The server can't know the user's local date: when it is already the
+ * 23rd in UTC it can still be the 22nd west of Greenwich, so "today" there is
+ * not in the past; and when it is still the 22nd in UTC it is already the 23rd
+ * in Manila (UTC+8, until 08:00), so two years from their today is a day
+ * further than two years from the server's.
  */
 export const DEADLINE_SLACK_DAYS = 1;
 
-/** The furthest ahead a deadline may be. Anything beyond is almost surely a typo. */
+/** The furthest ahead a deadline may be, plus the slack. Anything beyond is almost surely a typo. */
 export const DEADLINE_MAX_YEARS = 2;
 
 /**
@@ -38,13 +40,13 @@ export function createTopicService({
   /** The server clock. Tests pass a fixed one. */
   now?: () => Date;
 }) {
-  /** Refuses a deadline already past (with a day of slack) or more than two years out. */
+  /** Refuses a deadline already past or more than two years out, with a day of slack either way. */
   function checkDeadline(deadline: string) {
     const today = utcDate(now());
     if (deadline < addDays(today, -DEADLINE_SLACK_DAYS)) {
       throw new HttpError(400, "deadline_in_past", "That date has already passed. Pick the day of your deadline.");
     }
-    if (deadline > addYears(today, DEADLINE_MAX_YEARS)) {
+    if (deadline > addDays(addYears(today, DEADLINE_MAX_YEARS), DEADLINE_SLACK_DAYS)) {
       throw new HttpError(400, "deadline_too_far", "That’s more than two years away. Pick a deadline within two years.");
     }
   }
