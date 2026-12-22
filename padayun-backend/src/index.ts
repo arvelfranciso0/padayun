@@ -3,21 +3,17 @@ import { createAuth } from "./auth/index.js";
 import { env, requireAuthSettings, requireDatabaseUrl } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
 import { logger } from "./lib/logger.js";
-import { logMailer } from "./lib/mailer.js";
+import { mailerFor } from "./lib/mailer.js";
 
-// Sign-up, password reset and email changes all depend on emailed codes. The
-// only mailer so far writes them to the log, which is fine on your machine and
-// a leak anywhere else.
-if (env.NODE_ENV === "production") {
-  throw new Error("No email provider is configured: codes can't be sent in production. Add one before deploying.");
-}
-
+// Sign-up, password reset and email changes all depend on emailed codes, so
+// check the mailer before anything else starts.
+const mailer = mailerFor(env);
 const authSettings = requireAuthSettings(env);
 const database = createDatabase(requireDatabaseUrl(env));
 const auth = createAuth({
   db: database.db,
   settings: { ...authSettings, webOrigins: env.CORS_ORIGINS },
-  mailer: logMailer,
+  mailer,
 });
 const app = createApp({ checks: { database: database.ping }, auth });
 

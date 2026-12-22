@@ -1,7 +1,9 @@
+import { createHmac } from "node:crypto";
+
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { expo } from "@better-auth/expo";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins";
 
 import type { Database } from "../db/index.js";
@@ -51,12 +53,22 @@ const DISABLED_PATHS = [
  * Paths whose body carries a new password, and the field Better Auth reads it
  * from. The names differ per endpoint; a wrong one here silently skips the
  * check, so auth.test.ts sends each through the real endpoint.
+ *
+ * verify-email isn't Better Auth's: Padayon requires the password there too.
+ * See `claimOnVerify`.
  */
 const NEW_PASSWORD_FIELD: Record<string, "password" | "newPassword"> = {
   "/sign-up/email": "password",
   "/change-password": "newPassword",
   "/email-otp/reset-password": "password",
+  "/email-otp/verify-email": "password",
 };
+
+const VERIFY_EMAIL = "/email-otp/verify-email";
+const SEND_CODE = "/email-otp/send-verification-otp";
+
+/** The email-otp plugin's own wrong-code error, so a refusal here looks no different. */
+const invalidCode = () => new APIError("BAD_REQUEST", { code: "INVALID_OTP", message: "Invalid OTP" });
 
 /**
  * Checks Better Auth doesn't make on its own, run before every auth endpoint.
@@ -68,8 +80,32 @@ const guard = createAuthMiddleware(async (ctx) => {
   const field = NEW_PASSWORD_FIELD[ctx.path];
   if (field) {
     const password = body[field];
-    if (typeof password === "string" && !isStrongEnough(password)) {
+    if (typeof password !== "string" || password.length === 0) {
+      throw new APIError("BAD_REQUEST", { code: "PASSWORD_REQUIRED", message: "Enter your password." });
+    }
+    if (!isStrongEnough(password)) {
       throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: WEAK_PASSWORD_MESSAGE });
+    }
+  }
+
+  const email = typeof body.email === "string" ? body.email.toLowerCase() : undefined;
+
+  // verify-email signs you in. On an account that's already verified, that
+  // would be logging in with only a code: refuse, exactly as a wrong code is
+  // refused, so it can't be used to learn which emails are verified.
+  if (ctx.path === VERIFY_EMAIL && email) {
+    const found = await ctx.context.internalAdapter.findUserByEmail(email);
+    if (found?.user.emailVerified) throw invalidCode();
+  }
+
+  // A code to a verified address is only ever the first step of changing that
+  // user's email, asked for from their own session. Anyone else gets the usual
+  // answer and no email: codes can't be sprayed at other people's inboxes.
+  if (ctx.path === SEND_CODE && body.type === "email-verification" && email) {
+    const found = await ctx.context.internalAdapter.findUserByEmail(email);
+    if (found?.user.emailVerified) {
+      const signedIn = await getSessionFromCtx(ctx);
+      if (signedIn?.user.id !== found.user.id) return ctx.json({ success: true });
     }
   }
 
@@ -84,9 +120,32 @@ const guard = createAuthMiddleware(async (ctx) => {
   }
 
   // Sign-in codes are switched off, so don't email one either.
-  if (ctx.path === "/email-otp/send-verification-otp" && body.type === "sign-in") {
+  if (ctx.path === SEND_CODE && body.type === "sign-in") {
     throw new APIError("BAD_REQUEST", { code: "SIGN_IN_CODES_DISABLED", message: "Log in with your password." });
   }
+});
+
+/**
+ * Whoever proves the email chooses the password.
+ *
+ * Without this, someone could sign up first with your email and their own
+ * password. Your later sign-up answers "check your email" (it can't say the
+ * address is taken), you enter the code, and their password still opens what
+ * is now your account. So verify-email carries the password the person typed
+ * (the app has it from the sign-up or login screen), and once the code checks
+ * out, the account's password becomes that one, replacing whatever was set
+ * before the email was proven. Unverified accounts have no sessions to revoke:
+ * logging in needs a verified email.
+ */
+const claimOnVerify = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== VERIFY_EMAIL || isAPIError(ctx.context.returned)) return;
+
+  const body = ctx.body as { email: string; password: string };
+  const found = await ctx.context.internalAdapter.findUserByEmail(body.email.toLowerCase());
+  if (!found) return;
+
+  const hash = await ctx.context.password.hash(body.password);
+  await ctx.context.internalAdapter.updatePassword(found.user.id, hash);
 });
 
 /**
@@ -166,16 +225,18 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
       log: (level, message, ...args) => logger[level]({ args }, `auth: ${message}`),
     },
 
-    hooks: { before: guard },
+    hooks: { before: guard, after: claimOnVerify },
 
     plugins: [
       expo(),
       emailOTP({
         otpLength: 6,
         expiresIn: CODE_EXPIRES_IN_SECONDS,
-        // Codes are hashed at rest, like passwords: a database leak can't be
-        // used to finish someone's reset.
-        storeOTP: "hashed",
+        // Codes are stored as an HMAC keyed with the server secret. The plugin's
+        // "hashed" is plain SHA-256, and with only a million 6-digit codes, a
+        // leaked table would give up every live code at once. Keyed, the
+        // database alone isn't enough. Rotating the secret voids live codes.
+        storeOTP: { hash: async (otp) => createHmac("sha256", settings.secret).update(otp).digest("base64url") },
         // Codes never create accounts; only sign-up does.
         disableSignUp: true,
         // Sign-up and "verify your email" send a code, not a link.

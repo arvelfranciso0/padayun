@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseEnv, requireAuthSettings, requireDatabaseUrl } from "../src/config/env.js";
+import { logMailer, mailerFor } from "../src/lib/mailer.js";
 
 describe("parseEnv", () => {
   it("fills in safe defaults", () => {
@@ -46,6 +47,13 @@ describe("parseEnv", () => {
 
   it("refuses to start without the auth secret and URL, naming both", () => {
     expect(() => requireAuthSettings({})).toThrow(/BETTER_AUTH_SECRET[\s\S]*BETTER_AUTH_URL/);
+  });
+
+  it("logs emails only on an explicit MAILER=log, and never in production", () => {
+    expect(mailerFor({ MAILER: "log", NODE_ENV: "development" })).toBe(logMailer);
+    expect(() => mailerFor({ NODE_ENV: "development" })).toThrow(/MAILER/);
+    expect(() => mailerFor({ MAILER: "log", NODE_ENV: "production" })).toThrow(/refused in production/);
+    expect(() => parseEnv({ MAILER: "smtp" })).toThrow(/MAILER/);
   });
 
   it("returns the auth settings when both are set", () => {

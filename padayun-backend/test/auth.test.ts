@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -57,15 +59,18 @@ describe.skipIf(!url)("auth", () => {
   const signIn = (client: Client = request(app), password = PASSWORD) =>
     client.post("/api/auth/sign-in/email").set(FROM_APP).send({ email: EMAIL, password });
 
+  /**
+   * Enter a code on the verify screen. The app sends the password the person
+   * just typed along with it (see claimOnVerify in src/auth).
+   */
+  const verify = (client: Client, otp: string, password = PASSWORD) =>
+    client.post("/api/auth/email-otp/verify-email").set(FROM_APP).send({ email: EMAIL, otp, password });
+
   /** Sign up and enter the emailed code: the app's signup → verify path. Returns a signed-in client. */
   async function signedUpAndVerified(body: Record<string, unknown> = {}) {
     expect((await signUp(body)).status).toBe(200);
     const agent = request.agent(app);
-    const res = await agent
-      .post("/api/auth/email-otp/verify-email")
-      .set(FROM_APP)
-      .send({ email: EMAIL, otp: mail.codeFor(EMAIL) });
-    expect(res.status).toBe(200);
+    expect((await verify(agent, mail.codeFor(EMAIL))).status).toBe(200);
     return agent;
   }
 
@@ -97,8 +102,8 @@ describe.skipIf(!url)("auth", () => {
       const code = mail.codeFor(EMAIL);
       const agent = request.agent(app);
 
-      const bad = await agent.post("/api/auth/email-otp/verify-email").set(FROM_APP).send({ email: EMAIL, otp: wrong(code) });
-      const good = await agent.post("/api/auth/email-otp/verify-email").set(FROM_APP).send({ email: EMAIL, otp: code });
+      const bad = await verify(agent, wrong(code));
+      const good = await verify(agent, code);
       const me = await agent.get("/api/me");
 
       expect(bad.status).toBe(400);
@@ -107,14 +112,30 @@ describe.skipIf(!url)("auth", () => {
       expect(me.body.user).toMatchObject({ email: EMAIL, emailVerified: true });
     });
 
-    it("stores codes hashed, never as emailed", async () => {
+    it("stores codes keyed-hashed: neither as emailed nor as a plain SHA-256 anyone could reverse", async () => {
       await signUp();
       const code = mail.codeFor(EMAIL);
+      const plainHash = createHash("sha256").update(code).digest("base64url");
 
       const rows = await database.db.select({ value: verification.value }).from(verification);
 
       expect(rows.length).toBeGreaterThan(0);
-      for (const row of rows) expect(row.value).not.toContain(code);
+      for (const row of rows) {
+        expect(row.value).not.toContain(code);
+        expect(row.value).not.toContain(plainHash);
+      }
+    });
+
+    it("needs the password with the code", async () => {
+      await signUp();
+
+      const res = await request(app)
+        .post("/api/auth/email-otp/verify-email")
+        .set(FROM_APP)
+        .send({ email: EMAIL, otp: mail.codeFor(EMAIL) });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("PASSWORD_REQUIRED");
     });
 
     it("answers a sign-up for a taken email like a new one, so it can't reveal who has an account", async () => {
@@ -140,6 +161,57 @@ describe.skipIf(!url)("auth", () => {
       const me = await agent.get("/api/me");
 
       expect(me.body.user.preferredName).toBe("Mika");
+    });
+  });
+
+  describe("who owns an account", () => {
+    const SEND_CODE = "/api/auth/email-otp/send-verification-otp";
+
+    it("is whoever proves the email: a password set before that stops working", async () => {
+      const earlierPassword = `someone${PASSWORD}`;
+      await signUp({ name: "Not Mika", password: earlierPassword }); // someone else, first, with Mika's email
+      await signUp(); // Mika: answered like any sign-up
+      const mika = request.agent(app);
+
+      expect((await verify(mika, mail.codeFor(EMAIL))).status).toBe(200); // the code is in Mika's inbox
+
+      expect((await signIn(undefined, earlierPassword)).status).toBe(401);
+      expect((await signIn()).status).toBe(200);
+    });
+
+    it("won't sign in a verified account with a code alone", async () => {
+      const mika = await signedUpAndVerified();
+      // Mika's own session may ask for a code to her address: the first step of changing email.
+      await mika.post(SEND_CODE).set(FROM_APP).send({ email: EMAIL, type: "email-verification" });
+      const stranger = request.agent(app);
+
+      const res = await verify(stranger, mail.codeFor(EMAIL), `x${PASSWORD}2`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("INVALID_OTP");
+      expect((await stranger.get("/api/me")).status).toBe(401);
+      expect((await signIn()).status).toBe(200); // her password is untouched
+    });
+
+    it("won't email a code to a verified address unless its owner asks while logged in", async () => {
+      await signedUpAndVerified();
+      mail.sent.length = 0;
+
+      const res = await request(app).post(SEND_CODE).set(FROM_APP).send({ email: EMAIL, type: "email-verification" });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ success: true });
+      expect(mail.sent).toHaveLength(0);
+    });
+
+    it("still resends to an unverified address, for the verify screen", async () => {
+      await signUp();
+      mail.sent.length = 0;
+
+      const res = await request(app).post(SEND_CODE).set(FROM_APP).send({ email: EMAIL, type: "email-verification" });
+
+      expect(res.status).toBe(200);
+      expect(mail.sent).toHaveLength(1);
     });
   });
 
