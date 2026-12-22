@@ -6,6 +6,7 @@ import helmet from "helmet";
 import type { Auth } from "./auth/index.js";
 import { env, type Env } from "./config/env.js";
 import type { Database } from "./db/index.js";
+import { readAuthBody } from "./middleware/auth-body.js";
 import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
@@ -23,7 +24,8 @@ import { createTopicService } from "./services/topic-service.js";
  * Order matters:
  * 1. trust proxy, security headers, CORS, request log: they apply to everything.
  * 2. Better Auth at /api/auth/*splat, BEFORE express.json(), or it receives an
- *    empty body (CLAUDE.md §4). clientIp runs just before it.
+ *    empty body (CLAUDE.md §4). readAuthBody caps its body (64 KB), since no
+ *    body parser's limit reaches it, and clientIp runs just before it.
  * 3. JSON body parsing, then routes.
  * 4. 404, then the error handler, always last.
  *
@@ -66,7 +68,7 @@ export function createApp({
   );
   app.use(requestLog);
 
-  app.all("/api/auth/*splat", clientIp, toNodeHandler(auth));
+  app.all("/api/auth/*splat", readAuthBody(), clientIp, toNodeHandler(auth));
 
   app.use(express.json({ limit: "1mb" }));
 

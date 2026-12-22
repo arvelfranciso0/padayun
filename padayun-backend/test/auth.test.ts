@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
@@ -7,8 +10,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { APP_ORIGIN } from "../src/auth/index.js";
 import { createDatabase } from "../src/db/index.js";
-import { session, topic, user, verification } from "../src/db/schema/index.js";
-import { captureMailer, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
+import { ACCOUNT_LIMITS } from "../src/auth/account-limits.js";
+import { authLimit, session, topic, user, verification } from "../src/db/schema/index.js";
+import { AUTH_BODY_LIMIT_BYTES } from "../src/middleware/auth-body.js";
+import { captureMailer, offlineAuth, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
 
 /**
  * The account flows the app's auth screens depend on, end to end against a
@@ -40,7 +45,7 @@ describe.skipIf(!url)("auth", () => {
   });
 
   beforeEach(async () => {
-    await database.db.execute(sql`truncate "user", verification, rate_limit cascade`);
+    await database.db.execute(sql`truncate "user", verification, rate_limit, auth_limit cascade`);
     mail = captureMailer();
     app = createApp({
       config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
@@ -437,5 +442,266 @@ describe.skipIf(!url)("auth", () => {
 
       expect(limited.status).toBe(429);
     });
+
+    it("passes a chunked body under the size limit through to Better Auth", async () => {
+      await signedUpAndVerified();
+      // Valid JSON padded with whitespace to just under the limit, sent without a Content-Length.
+      const json = JSON.stringify({ email: EMAIL, password: PASSWORD });
+      const padded = json + " ".repeat(AUTH_BODY_LIMIT_BYTES - json.length - 1);
+
+      const res = await rawPost(app, "/api/auth/sign-in/email", {
+        headers: FROM_APP,
+        chunks: [padded.slice(0, 30_000), padded.slice(30_000)],
+      });
+
+      expect(res.status).toBe(200);
+    });
+  });
+
+  /**
+   * Better Auth's limits are per IP. These are per email, so they hold when
+   * every request comes from a different address: this app trusts one proxy
+   * hop, and each request sets its own X-Forwarded-For.
+   */
+  describe("per-account code limits", () => {
+    const SEND_CODE = "/api/auth/email-otp/send-verification-otp";
+    const { code_sent: SENDS, code_failed: FAILURES } = ACCOUNT_LIMITS;
+    let spread: ReturnType<typeof createApp>;
+    let ip = 0;
+    /** A different client address for every request. */
+    const elsewhere = () => ({ ...FROM_APP, "X-Forwarded-For": `198.51.${Math.floor(++ip / 250)}.${ip % 250}` });
+
+    beforeEach(() => {
+      spread = createApp({
+        config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 1 },
+        checks: { database: database.ping },
+        auth: testAuth(database.db, mail.mailer),
+      });
+    });
+
+    const signUpFromAnywhere = () =>
+      request(spread)
+        .post("/api/auth/sign-up/email")
+        .set(elsewhere())
+        .send({ name: "Mika Larsen", email: EMAIL, password: PASSWORD });
+    const resend = (email = EMAIL) =>
+      request(spread).post(SEND_CODE).set(elsewhere()).send({ email, type: "email-verification" });
+    const requestReset = (email: string) =>
+      request(spread).post("/api/auth/email-otp/request-password-reset").set(elsewhere()).send({ email });
+    const guess = (otp: string) =>
+      request(spread)
+        .post("/api/auth/email-otp/verify-email")
+        .set(elsewhere())
+        .send({ email: EMAIL, otp, password: PASSWORD });
+
+    it(`sends at most ${SENDS.max} codes an hour to one email, from any number of IPs`, async () => {
+      expect((await signUpFromAnywhere()).status).toBe(200); // the first code
+      for (let n = 2; n <= SENDS.max; n++) expect((await resend()).status).toBe(200);
+      expect(mail.sent).toHaveLength(SENDS.max);
+
+      const refused = await resend();
+
+      expect(refused.status).toBe(429);
+      expect(refused.body.code).toBe("TOO_MANY_CODES");
+      expect(refused.body.message).toBe(
+        "We've sent this email several codes in the last hour. Use the newest one, or ask again in 60 minutes.",
+      );
+      const retryAfter = Number(refused.headers["retry-after"]);
+      expect(retryAfter).toBeGreaterThan(SENDS.windowSeconds - 120);
+      expect(retryAfter).toBeLessThanOrEqual(SENDS.windowSeconds);
+      expect(mail.sent).toHaveLength(SENDS.max); // no sixth email
+      // Another email is counted separately.
+      expect((await resend("jo@uni.edu")).status).toBe(200);
+    });
+
+    it("answers an email with no account exactly like one with an account", async () => {
+      await signedUpAndVerified();
+      await database.db.delete(authLimit); // the sign-up's code: start both emails from zero
+      const statuses = async (email: string) => {
+        const out: number[] = [];
+        for (let n = 0; n <= SENDS.max; n++) out.push((await requestReset(email)).status);
+        return out;
+      };
+
+      const known = await statuses(EMAIL);
+      const unknown = await statuses("nobody@uni.edu");
+
+      expect(known).toEqual([...Array(SENDS.max).fill(200), 429]);
+      expect(unknown).toEqual(known);
+    });
+
+    it(`stops all codes after ${FAILURES.max} wrong ones in a day, even across new codes`, async () => {
+      await signUpFromAnywhere();
+      // Three wrong guesses use up a code (the plugin's limit), so ask for a
+      // new one and go on, the way an attacker would.
+      let failures = 0;
+      while (failures < FAILURES.max) {
+        const code = mail.codeFor(EMAIL);
+        for (let n = 0; n < 3 && failures < FAILURES.max; n++, failures++) {
+          const res = await guess(wrong(code));
+          expect(res.status).toBe(400);
+          expect(res.body.code).toBe("INVALID_OTP");
+        }
+        if (failures < FAILURES.max) expect((await resend()).status).toBe(200);
+      }
+
+      const right = await guess(mail.codeFor(EMAIL));
+
+      expect(right.status).toBe(429);
+      expect(right.body.code).toBe("TOO_MANY_WRONG_CODES");
+      expect(right.body.message).toMatch(/keep the account safe\. Try again in \d+ hours\.$/);
+      expect(Number(right.headers["retry-after"])).toBeGreaterThan(FAILURES.windowSeconds - 120);
+      const [mika] = await database.db.select().from(user);
+      expect(mika!.emailVerified).toBe(false);
+    });
+
+    it("counts every endpoint that checks a code against the same email", async () => {
+      await signedUpAndVerified();
+      expect((await requestReset(EMAIL)).status).toBe(200);
+      // verify-email on a verified account is refused as a wrong code, and counted as one.
+      for (let n = 0; n < FAILURES.max; n++) expect((await guess("000000")).status).toBe(400);
+
+      const reset = await request(spread)
+        .post("/api/auth/email-otp/reset-password")
+        .set(elsewhere())
+        .send({ email: EMAIL, otp: mail.codeFor(EMAIL), password: "chemistry202" });
+
+      expect(reset.status).toBe(429);
+      expect(reset.body.code).toBe("TOO_MANY_WRONG_CODES");
+      expect((await signIn()).status).toBe(200); // the password didn't change
+    });
+
+    it("doesn't count a right code", async () => {
+      await signUpFromAnywhere();
+      const code = mail.codeFor(EMAIL);
+      const check = () =>
+        request(spread)
+          .post("/api/auth/email-otp/check-verification-otp")
+          .set(elsewhere())
+          .send({ email: EMAIL, type: "email-verification", otp: code });
+
+      for (let n = 0; n <= FAILURES.max; n++) expect((await check()).status).toBe(200);
+
+      expect((await guess(code)).status).toBe(200);
+    });
+
+    it("holds under concurrent guesses: no more than the limit reach a code", async () => {
+      await signUpFromAnywhere();
+      const code = wrong(mail.codeFor(EMAIL));
+
+      const answers = await Promise.all(Array.from({ length: FAILURES.max + 5 }, () => guess(code)));
+
+      expect(answers.filter((r) => r.status === 429)).toHaveLength(5);
+    });
+
+    it("starts a new window once the old one is over", async () => {
+      await signUpFromAnywhere();
+      for (let n = 2; n <= SENDS.max; n++) await resend();
+      expect((await resend()).status).toBe(429);
+
+      await database.db.execute(
+        sql`update auth_limit set window_start = window_start - make_interval(secs => ${SENDS.windowSeconds})`,
+      );
+
+      expect((await resend()).status).toBe(200);
+    });
+
+    it("keeps no email addresses in its table", async () => {
+      await signUpFromAnywhere();
+
+      const rows = await database.db.select().from(authLimit);
+
+      expect(rows.map((r) => r.action)).toEqual(["code_sent"]);
+      expect(rows[0]!.emailKey).not.toContain(EMAIL);
+      expect(rows[0]!.emailKey).not.toBe(createHash("sha256").update(EMAIL).digest("base64url"));
+    });
+  });
+});
+
+/** The response to a raw POST, for the cases supertest can't send: a false Content-Length, a chunked body. */
+type RawResponse = { status: number; headers: IncomingHttpHeaders; body: Record<string, unknown> | undefined };
+
+/**
+ * POSTs to a listening copy of `app`. With `chunks`, the body goes out chunked
+ * (no Content-Length) unless `headers` sets one; without, only the headers
+ * are sent and the request is left open, the way a large upload begins.
+ */
+async function rawPost(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  { headers = {}, chunks }: { headers?: Record<string, string>; chunks?: string[] },
+): Promise<RawResponse> {
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  try {
+    return await new Promise<RawResponse>((resolve, reject) => {
+      const req = httpRequest(
+        { host: "127.0.0.1", port, path, method: "POST", headers: { "Content-Type": "application/json", ...headers } },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => (text += chunk));
+          res.on("end", () => {
+            resolve({ status: res.statusCode!, headers: res.headers, body: text ? JSON.parse(text) : undefined });
+            req.destroy();
+          });
+        },
+      );
+      req.on("error", reject);
+      if (chunks) {
+        for (const chunk of chunks) req.write(chunk);
+        req.end();
+      } else {
+        req.flushHeaders();
+      }
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+/** The auth body cap. It answers before Better Auth reads anything, so no database is needed. */
+describe("auth request body limit", () => {
+  const app = createApp({
+    config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
+    checks: { database: async () => {} },
+    auth: offlineAuth(),
+  });
+
+  it("refuses a Content-Length over the limit without waiting for the body", async () => {
+    const res = await rawPost(app, "/api/auth/sign-in/email", {
+      headers: { ...FROM_APP, "Content-Length": String(10 * 1024 * 1024) },
+    });
+
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({
+      code: "BODY_TOO_LARGE",
+      message: "That request is too large. Check what you entered and try again.",
+    });
+    expect(res.headers.connection).toBe("close");
+  });
+
+  it("refuses a chunked body once it streams past the limit", async () => {
+    const chunk = "x".repeat(16 * 1024);
+
+    const res = await rawPost(app, "/api/auth/sign-up/email", {
+      headers: FROM_APP,
+      chunks: Array.from({ length: 8 }, () => chunk), // 128 KB, no Content-Length
+    });
+
+    expect(res.status).toBe(413);
+    expect(res.body?.code).toBe("BODY_TOO_LARGE");
+  });
+
+  it("refuses a body one byte over the limit, sent with an honest Content-Length", async () => {
+    const res = await request(app)
+      .post("/api/auth/sign-in/email")
+      .set(FROM_APP)
+      .set("Content-Type", "application/json")
+      .send(" ".repeat(AUTH_BODY_LIMIT_BYTES + 1));
+
+    expect(res.status).toBe(413);
   });
 });

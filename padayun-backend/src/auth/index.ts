@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { expo } from "@better-auth/expo";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
 import { hashPassword } from "better-auth/crypto";
 import { emailOTP } from "better-auth/plugins";
 import { and, eq } from "drizzle-orm";
@@ -12,6 +12,7 @@ import type { Database } from "../db/index.js";
 import * as schema from "../db/schema/index.js";
 import { logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
+import { type AccountLimits, createAccountLimits, type Held, type LimitAction, waitFor } from "./account-limits.js";
 import { CODE_EXPIRES_IN_SECONDS, codeEmail } from "./emails.js";
 import { authLog, reportAuthError } from "./log.js";
 import { isStrongEnough, PASSWORD_LENGTH, WEAK_PASSWORD_MESSAGE } from "./password.js";
@@ -73,62 +74,169 @@ const SEND_CODE = "/email-otp/send-verification-otp";
 /** The email-otp plugin's own wrong-code error, so a refusal here looks no different. */
 const invalidCode = () => new APIError("BAD_REQUEST", { code: "INVALID_OTP", message: "Invalid OTP" });
 
+/** Where an endpoint finds the address its code goes to (or came from). */
+type AddressFrom = "email" | "newEmail" | "session";
+
+/**
+ * Endpoints that email a code, for the per-account send limit. Counted
+ * whether or not an email actually goes out (unknown address, verified
+ * address, taken email on sign-up): a limit that only some addresses hit
+ * would tell an attacker which ones have accounts.
+ */
+const SENDS_CODE: Record<string, AddressFrom> = {
+  "/sign-up/email": "email",
+  "/send-verification-email": "email",
+  [SEND_CODE]: "email",
+  "/email-otp/request-password-reset": "email",
+  // To the new address. The code it checks from the current one is below.
+  "/email-otp/request-email-change": "newEmail",
+};
+
+/** Endpoints that check a code, for the per-account failure limit, and whose address the code was sent to. */
+const CHECKS_CODE: Record<string, AddressFrom> = {
+  "/email-otp/check-verification-otp": "email",
+  [VERIFY_EMAIL]: "email",
+  "/email-otp/reset-password": "email",
+  "/email-otp/request-email-change": "session",
+  "/email-otp/change-email": "newEmail",
+};
+
+/** The plugin's answers to a code that didn't check out. Any other outcome gives the attempt back. */
+const CODE_FAILURES = new Set(["INVALID_OTP", "OTP_EXPIRED", "TOO_MANY_ATTEMPTS"]);
+
+const LIMITED: Record<LimitAction, { code: string; message: (wait: string) => string }> = {
+  code_sent: {
+    code: "TOO_MANY_CODES",
+    message: (wait) =>
+      `We've sent this email several codes in the last hour. Use the newest one, or ask again in ${wait}.`,
+  },
+  code_failed: {
+    code: "TOO_MANY_WRONG_CODES",
+    message: (wait) =>
+      `Too many wrong codes for this email, so we've paused codes for it to keep the account safe. ` +
+      `Try again in ${wait}.`,
+  },
+};
+
+/** Failure attempts held by each request, until its after-hook knows whether the code was wrong. */
+const heldFailures = new WeakMap<Request, Held[]>();
+
 /**
  * Checks Better Auth doesn't make on its own, run before every auth endpoint.
  * Errors carry a stable `code` the app maps to copy.
  */
-const guard = createAuthMiddleware(async (ctx) => {
-  const body = (ctx.body ?? {}) as Record<string, unknown>;
+function guardFor(limits: AccountLimits) {
+  return createAuthMiddleware(async (ctx) => {
+    const body = (ctx.body ?? {}) as Record<string, unknown>;
 
-  const field = NEW_PASSWORD_FIELD[ctx.path];
-  if (field) {
-    const password = body[field];
-    if (typeof password !== "string" || password.length === 0) {
-      throw new APIError("BAD_REQUEST", { code: "PASSWORD_REQUIRED", message: "Enter your password." });
+    const field = NEW_PASSWORD_FIELD[ctx.path];
+    if (field) {
+      const password = body[field];
+      if (typeof password !== "string" || password.length === 0) {
+        throw new APIError("BAD_REQUEST", { code: "PASSWORD_REQUIRED", message: "Enter your password." });
+      }
+      if (!isStrongEnough(password)) {
+        throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: WEAK_PASSWORD_MESSAGE });
+      }
+      // Held for claimPasswordOnVerify, which runs once the code checks out.
+      if (ctx.path === VERIFY_EMAIL && ctx.request) passwordToClaim.set(ctx.request, password);
     }
-    if (!isStrongEnough(password)) {
-      throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: WEAK_PASSWORD_MESSAGE });
+
+    // Without a password, Better Auth deletes the account for any session under a
+    // day old: someone holding an unlocked phone could wipe it. The delete screen
+    // already asks for the password, so require it.
+    if (ctx.path === "/delete-user" && (typeof body.password !== "string" || body.password.length === 0)) {
+      throw new APIError("BAD_REQUEST", {
+        code: "PASSWORD_REQUIRED",
+        message: "Enter your password to delete your account.",
+      });
     }
-    // Held for claimPasswordOnVerify, which runs once the code checks out.
-    if (ctx.path === VERIFY_EMAIL && ctx.request) passwordToClaim.set(ctx.request, password);
-  }
 
-  const email = typeof body.email === "string" ? body.email.toLowerCase() : undefined;
-
-  // verify-email signs you in. On an account that's already verified, that
-  // would be logging in with only a code: refuse, exactly as a wrong code is
-  // refused, so it can't be used to learn which emails are verified.
-  if (ctx.path === VERIFY_EMAIL && email) {
-    const found = await ctx.context.internalAdapter.findUserByEmail(email);
-    if (found?.user.emailVerified) throw invalidCode();
-  }
-
-  // A code to a verified address is only ever the first step of changing that
-  // user's email, asked for from their own session. Anyone else gets the usual
-  // answer and no email: codes can't be sprayed at other people's inboxes.
-  if (ctx.path === SEND_CODE && body.type === "email-verification" && email) {
-    const found = await ctx.context.internalAdapter.findUserByEmail(email);
-    if (found?.user.emailVerified) {
-      const signedIn = await getSessionFromCtx(ctx);
-      if (signedIn?.user.id !== found.user.id) return ctx.json({ success: true });
+    // Sign-in codes are switched off, so don't email one either.
+    if (ctx.path === SEND_CODE && body.type === "sign-in") {
+      throw new APIError("BAD_REQUEST", { code: "SIGN_IN_CODES_DISABLED", message: "Log in with your password." });
     }
-  }
 
-  // Without a password, Better Auth deletes the account for any session under a
-  // day old: someone holding an unlocked phone could wipe it. The delete screen
-  // already asks for the password, so require it.
-  if (ctx.path === "/delete-user" && (typeof body.password !== "string" || body.password.length === 0)) {
-    throw new APIError("BAD_REQUEST", {
-      code: "PASSWORD_REQUIRED",
-      message: "Enter your password to delete your account.",
-    });
-  }
+    // Per-account limits, after the refusals above (which neither send nor
+    // check a code) and before the answers below (which must count the same
+    // as any other send or check, or they'd stand out).
+    const addressOf = async (from: AddressFrom | undefined) => {
+      if (from === "session") return (await getSessionFromCtx(ctx))?.user.email;
+      const value = from && body[from];
+      return typeof value === "string" ? value : undefined;
+    };
+    const wanted: [LimitAction, string][] = [];
+    const checked = await addressOf(CHECKS_CODE[ctx.path]);
+    if (checked) wanted.push(["code_failed", checked]);
+    const sentTo = await addressOf(SENDS_CODE[ctx.path]);
+    if (sentTo) wanted.push(["code_sent", sentTo]);
 
-  // Sign-in codes are switched off, so don't email one either.
-  if (ctx.path === SEND_CODE && body.type === "sign-in") {
-    throw new APIError("BAD_REQUEST", { code: "SIGN_IN_CODES_DISABLED", message: "Log in with your password." });
-  }
-});
+    const held: Held[] = [];
+    for (const [action, address] of wanted) {
+      const taken = await limits.take(action, address);
+      if (!taken.ok) {
+        await Promise.all(held.map((h) => limits.release(h)));
+        const { code, message } = LIMITED[action];
+        throw new APIError(
+          "TOO_MANY_REQUESTS",
+          { code, message: message(waitFor(taken.retryAfterSeconds)) },
+          { "Retry-After": String(taken.retryAfterSeconds) },
+        );
+      }
+      held.push(taken.held);
+    }
+    // A check is counted as a failure now and given back once it passes
+    // (releaseHeldFailures), so concurrent guesses can't all start under the limit.
+    const failures = held.filter((h) => h.action === "code_failed");
+    if (failures.length > 0 && ctx.request) heldFailures.set(ctx.request, failures);
+
+    const email = typeof body.email === "string" ? body.email.toLowerCase() : undefined;
+
+    // verify-email signs you in. On an account that's already verified, that
+    // would be logging in with only a code: refuse, exactly as a wrong code is
+    // refused (and counted as one), so it can't be used to learn which emails
+    // are verified.
+    if (ctx.path === VERIFY_EMAIL && email) {
+      const found = await ctx.context.internalAdapter.findUserByEmail(email);
+      if (found?.user.emailVerified) throw invalidCode();
+    }
+
+    // A code to a verified address is only ever the first step of changing that
+    // user's email, asked for from their own session. Anyone else gets the usual
+    // answer and no email: codes can't be sprayed at other people's inboxes.
+    if (ctx.path === SEND_CODE && body.type === "email-verification" && email) {
+      const found = await ctx.context.internalAdapter.findUserByEmail(email);
+      if (found?.user.emailVerified) {
+        const signedIn = await getSessionFromCtx(ctx);
+        if (signedIn?.user.id !== found.user.id) return ctx.json({ success: true });
+      }
+    }
+  });
+}
+
+/**
+ * After every auth endpoint: a check held as a failure that didn't fail
+ * (right code, or refused for another reason before a code was compared) is
+ * given back. A failure to give it back only over-counts by one, so it's
+ * logged rather than failing a request that otherwise succeeded.
+ */
+function releaseHeldFailures(limits: AccountLimits) {
+  return createAuthMiddleware(async (ctx) => {
+    const held = ctx.request && heldFailures.get(ctx.request);
+    if (!held) return;
+    heldFailures.delete(ctx.request!);
+
+    const returned: unknown = ctx.context.returned;
+    const code = isAPIError(returned) ? (returned.body as { code?: unknown } | undefined)?.code : undefined;
+    if (typeof code === "string" && CODE_FAILURES.has(code)) return;
+
+    try {
+      await Promise.all(held.map((h) => limits.release(h)));
+    } catch (err) {
+      logger.warn({ err }, "auth: giving back a code attempt failed");
+    }
+  });
+}
 
 /** The password sent with each verify-email request, until that request is done. */
 const passwordToClaim = new WeakMap<Request, string>();
@@ -182,6 +290,8 @@ function claimPasswordOnVerify(db: Database) {
  * session rotation (CLAUDE.md §6).
  */
 export function createAuth({ db, settings, mailer }: { db: Database; settings: AuthSettings; mailer: Mailer }) {
+  const limits = createAccountLimits(db, settings.secret);
+
   return betterAuth({
     appName: "Padayon",
     secret: settings.secret,
@@ -230,7 +340,8 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
       max: 100,
       // Per IP. Generous enough for a campus behind one shared address, tight
       // enough to make password guessing slow. Code sends and checks have the
-      // email-otp plugin's own limit (3 a minute) and 3 attempts per code.
+      // email-otp plugin's own limit (3 a minute) and 3 attempts per code, and
+      // per-account limits across IPs and reissued codes (account-limits.ts).
       customRules: {
         "/sign-in/email": { window: 60, max: 10 },
         "/sign-up/email": { window: 60, max: 5 },
@@ -253,7 +364,7 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
     },
     onAPIError: { onError: reportAuthError(logger) },
 
-    hooks: { before: guard },
+    hooks: { before: guardFor(limits), after: releaseHeldFailures(limits) },
 
     plugins: [
       expo(),

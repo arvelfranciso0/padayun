@@ -62,6 +62,7 @@ describe.skipIf(!url)("database", () => {
 
     expect(rows.map((r) => r.table_name)).toEqual([
       "account",
+      "auth_limit",
       "material",
       "material_page",
       "rate_limit",
