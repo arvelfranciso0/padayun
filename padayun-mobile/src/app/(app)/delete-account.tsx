@@ -9,6 +9,7 @@ import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
+import { forgetOtherTonights } from '@/data/tonight';
 import { forgetOtherUsers } from '@/lib/picked-files';
 
 const STORE =
@@ -51,6 +52,7 @@ export default function DeleteAccount() {
     clearProfileEdits();
     // The server has removed every uploaded file; this removes the ones only on this phone.
     await forgetOtherUsers(undefined);
+    await forgetOtherTonights(undefined);
     // `replace`, so back can't return to a form for an account that's gone.
     router.replace('/account-deleted');
     // The server has already ended the session; this clears the copy on the phone.

@@ -233,7 +233,11 @@ function PlannedBody({ topic, deadline }: { topic: TopicView; deadline: Calendar
                   src: [s.section.fileName, partLabel(s)].filter(Boolean).join(' · '),
                   art: 'nervous',
                 }}
-                onPress={openPlan}
+                onPress={
+                  next.date === now
+                    ? () => router.push({ pathname: '/session/[id]', params: { id: s.id } })
+                    : openPlan
+                }
               />
             ))}
           </ScrollView>

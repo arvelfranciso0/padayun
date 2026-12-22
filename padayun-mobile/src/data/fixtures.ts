@@ -1,8 +1,9 @@
 /**
  * Static fixtures lifted from Padayon.dc.html. No network, no persistence:
  * each stands in for an API that doesn't exist yet, and goes when it does.
- * Topics, analysis, plans and the calendar now come from the API; what is
- * left here is the session player, feedback and the paywall (milestones 8–10).
+ * Topics, analysis, plans, the calendar, Tonight and the session player now
+ * come from the API; what is left here is feedback, the adaptation and
+ * Won't-fit screens, and the paywall (milestones 9–10).
  */
 
 import type { SectionArtKey } from './images';
@@ -21,52 +22,7 @@ export type Session = {
   art: SectionArtKey;
 };
 
-export const SESSIONS_CALM: Session[] = [
-  { n: 1, type: 'Learn', title: 'Nervous system overview', min: '20 min', src: 'Handout 3 · p. 12–14', art: 'nervous' },
-  { n: 2, type: 'Practice', title: 'Neurons: signal path', min: '12 min', src: '12 recall questions', art: 'nervous' },
-  { n: 3, type: 'Review', title: 'Circulatory system', min: '8 min', src: 'Learned 22 Aug', art: 'circulatory' },
-];
-
-export const CONCEPTS = [
-  {
-    name: 'Neurons',
-    lede: 'A neuron carries one signal in one direction. Everything else about the nervous system is built on that.',
-    pts: [
-      'Dendrites receive, axon sends — the direction never reverses.',
-      'The myelin sheath speeds the signal; damage to it slows conduction.',
-      'The synapse is a gap. The signal crosses it chemically, not electrically.',
-    ],
-  },
-  {
-    name: 'Reflex arc',
-    lede: 'A reflex skips the brain. The spinal cord decides, which is why it is fast.',
-    pts: [
-      'Receptor → sensory neuron → spinal cord → motor neuron → muscle.',
-      'No conscious signal is involved, so the response precedes awareness.',
-      'Withdrawal from heat is the standard exam example.',
-    ],
-  },
-  {
-    name: 'Central vs peripheral',
-    lede: 'Two divisions, split by location, not by function.',
-    pts: [
-      'CNS is brain and spinal cord only.',
-      'PNS is every nerve outside those two.',
-      'The autonomic branch runs organs without instruction.',
-    ],
-  },
-  {
-    name: 'Synaptic transmission',
-    lede: 'Neurotransmitters cross the gap and are then cleared. Clearance matters as much as release.',
-    pts: [
-      'Vesicles release transmitter into the cleft.',
-      'Receptors on the next cell open ion channels.',
-      'Reuptake or breakdown ends the signal.',
-    ],
-  },
-];
-
-/** [name, concept count, estimate] */
+// The sections the Won't-fit preview is costed on, until milestone 9 brings the real screen.
 export const SECTIONS: [string, number, string][] = [
   ['Nervous system', 9, '68 min'],
   ['Circulatory system', 8, '62 min'],
@@ -131,12 +87,6 @@ export const EMPTY_STATES = {
     body: 'Name what is coming, when it is, and how long you can sit down for. The plan comes after that.',
     cta: 'Create a topic',
   },
-  today: {
-    kicker: 'Tuesday 26 August',
-    head: 'Nothing due today.',
-    body: 'You are a day ahead. Wednesday is 44 minutes, starting with neurons practice.',
-    cta: 'Work ahead anyway',
-  },
 } as const;
 
 /** 245 min -> "4 h 5 m"; anything under an hour stays "45 min". */
@@ -149,6 +99,3 @@ export const totalMinutes = (dropped: string[]) =>
 
 export const neededMinutes = (dropped: string[]) =>
   Math.round(totalMinutes(dropped) * REVIEW_MULTIPLIER);
-
-/** The signed-in user. Better Auth owns the real record. */
-export const USER = { name: 'Mika Larsen', preferredName: 'Mika', email: 'mika@uni.edu', passwordChanged: '12 Aug' };

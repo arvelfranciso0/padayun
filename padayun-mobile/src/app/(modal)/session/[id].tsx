@@ -4,42 +4,111 @@ import { View } from 'react-native';
 
 import {
   Card,
+  EmptyState,
+  GhostButton,
   GlassPill,
   HeroScreen,
   Icon,
+  Loading,
   Meter,
+  PageScreen,
   PrimaryButton,
   ProgressRing,
   Txt,
 } from '@/components/pad';
 import { Elevation, Radius } from '@/constants/theme';
-import { CONCEPTS, SESSIONS_CALM } from '@/data/fixtures';
-import { SECTION_ART } from '@/data/images';
+import { artForSection } from '@/data/images';
+import { SESSION_LABEL } from '@/data/plans';
+import { type ApiConceptCard, type ApiTonightSession, pagesLabel, useFinishSession, useTonight } from '@/data/tonight';
 import { usePalette } from '@/hooks/use-theme';
 
 /**
- * The player. Its ✕ dismisses to Tonight, not back into the stack. All of the
- * content is bundled, so a dropped connection mid-session changes nothing.
+ * Where each open session was left, so stepping out and back in picks up
+ * at the same card. In memory only: a restart begins the session again.
+ */
+const stepOf = new Map<string, number>();
+
+/**
+ * The player. Its ✕ dismisses to Tonight, not back into the stack. It reads
+ * only what Tonight keeps on the device, so a dropped connection
+ * mid-session changes nothing; finishing is saved on the phone first and
+ * sent when it can be (§8c).
  */
 export default function Player() {
-  const p = usePalette();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const session = SESSIONS_CALM.find((s) => String(s.n) === id) ?? SESSIONS_CALM[0];
-  const [index, setIndex] = useState(0);
+  const { query, tonight } = useTonight();
+  const close = () => router.replace('/tonight');
 
-  const concept = CONCEPTS[index];
-  const last = index === CONCEPTS.length - 1;
-  const progress = (index + 1) / CONCEPTS.length;
-  const total = parseInt(session.min, 10);
+  const session = tonight && [...tonight.missed, ...tonight.sessions].find((s) => s.id === id);
 
-  const next = () => (last ? router.replace('/feedback') : setIndex(index + 1));
+  if (!session) {
+    return (
+      <PageScreen scroll={false} contentStyle={{ justifyContent: 'center' }}>
+        {!tonight && !query.isError ? (
+          <Loading label="Opening the session" />
+        ) : (
+          <EmptyState
+            kicker="Session"
+            head="This session isn’t on tonight’s list."
+            body="It may be for another night, or the plan was rebuilt since. Tonight has what’s due now."
+            cta="Back to Tonight"
+            onPress={close}
+          />
+        )}
+      </PageScreen>
+    );
+  }
+
+  return <Playing key={session.id} session={session} onClose={close} />;
+}
+
+function Playing({ session, onClose }: { session: ApiTonightSession; onClose: () => void }) {
+  const p = usePalette();
+  const finish = useFinishSession();
+  const [index, setIndexState] = useState(() => stepOf.get(session.id) ?? 0);
+  const [shown, setShown] = useState(session.type !== 'review');
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  // A section the analysis found no concepts in is one card: the section itself.
+  const cards: (ApiConceptCard | null)[] = session.concepts.length ? session.concepts : [null];
+  const step = Math.min(index, cards.length - 1);
+  const card = cards[step]!;
+  const last = step === cards.length - 1;
+  const progress = (step + 1) / cards.length;
+  // Time still ahead, the card on screen included: a one-card session starts at its full length.
+  const minutesLeft = session.minutes - Math.round((step / cards.length) * session.minutes);
+  const done = !!session.completedOn;
+
+  const setIndex = (next: number) => {
+    stepOf.set(session.id, next);
+    setIndexState(next);
+    setShown(session.type !== 'review');
+  };
+
+  const next = async () => {
+    if (!last) return setIndex(step + 1);
+    if (done) return onClose();
+    setSaving(true);
+    setFailure(null);
+    try {
+      await finish(session.id);
+      stepOf.delete(session.id);
+      onClose();
+    } catch {
+      setSaving(false);
+      setFailure('This phone couldn’t save that the session is done. Try again; if it keeps failing, check the phone has free storage.');
+    }
+  };
+
+  const pages = card ? pagesLabel(card.pages) : pagesLabel(session.section.pages);
 
   return (
     <HeroScreen
-      source={SECTION_ART[session.art]}
+      source={artForSection(session.section.title)}
       heroHeight={250}
       backIcon="close"
-      onBack={() => router.replace('/tonight')}
+      onBack={onClose}
       right={
         <View
           style={{
@@ -53,7 +122,7 @@ export default function Player() {
           }}>
           <ProgressRing value={progress} size={42} stroke={4}>
             <Txt role="mono" size={10}>
-              {`${index + 1}/${CONCEPTS.length}`}
+              {`${step + 1}/${cards.length}`}
             </Txt>
           </ProgressRing>
         </View>
@@ -61,65 +130,81 @@ export default function Player() {
       overlay={
         <GlassPill>
           <Txt role="mono" size={10.5} tracking={1.2} color="#fff">
-            {`${session.type.toUpperCase()} · ${session.min.toUpperCase()}`}
+            {`${SESSION_LABEL[session.type].toUpperCase()} · ${session.minutes} MIN`}
           </Txt>
         </GlassPill>
       }
       footer={
         <>
+          {failure ? (
+            <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert" style={{ paddingHorizontal: 4 }}>
+              {failure}
+            </Txt>
+          ) : null}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4 }}>
             <View style={{ flex: 1 }}>
               <Meter value={progress} />
             </View>
             <Txt role="mono" size={10.5} color={p.dim}>
-              {`${total - Math.round(progress * total)} min left`}
+              {done ? 'Done' : `${minutesLeft} min left`}
             </Txt>
           </View>
-          <PrimaryButton label={last ? 'Finish session' : 'Next concept'} onPress={next} />
+          <PrimaryButton
+            label={saving ? 'Saving…' : !last ? 'Next concept' : done ? 'Back to Tonight' : 'Finish session'}
+            disabled={saving}
+            onPress={() => void next()}
+          />
         </>
       }>
       <View style={{ paddingHorizontal: 22, gap: 8 }}>
-        <Txt role="mono" size={11} color={p.dim}>
-          Nervous system
+        <Txt role="mono" size={11} color={p.dim} numberOfLines={1}>
+          {card ? `${session.topic.name} · ${session.section.title}` : session.topic.name}
         </Txt>
         <Txt role="display" size={34} lh={38} tracking={-1.2}>
-          {concept.name}
+          {card ? card.name : session.section.title}
         </Txt>
         <Txt size={18} lh={27} style={{ paddingTop: 6 }}>
-          {concept.lede}
+          {card
+            ? card.lede
+            : 'No concepts were picked out of this section, so study it straight from your file.'}
         </Txt>
       </View>
 
-      <View style={{ paddingHorizontal: 20, gap: 9 }}>
-        {concept.pts.map((text, i) => (
-          <Card
-            key={text}
-            style={{
-              borderRadius: Radius.sm,
-              paddingVertical: 15,
-              paddingHorizontal: 16,
-              flexDirection: 'row',
-              gap: 13,
-            }}>
-            <View
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: 13,
-                backgroundColor: p.soft,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}>
-              <Txt role="mono" size={11} color={p.ink}>
-                {i + 1}
-              </Txt>
-            </View>
-            <Txt size={15.5} lh={23} style={{ flex: 1 }}>
-              {text}
+      {card ? (
+        shown ? (
+          <View style={{ paddingHorizontal: 20, gap: 9 }}>
+            {card.focusPoints.map((text, i) => (
+              <Card
+                key={`${i}-${text}`}
+                style={{ borderRadius: Radius.sm, paddingVertical: 15, paddingHorizontal: 16, flexDirection: 'row', gap: 13 }}>
+                <View
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: 13,
+                    backgroundColor: p.soft,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Txt role="mono" size={11} color={p.ink}>
+                    {i + 1}
+                  </Txt>
+                </View>
+                <Txt size={15.5} lh={23} style={{ flex: 1 }}>
+                  {text}
+                </Txt>
+              </Card>
+            ))}
+          </View>
+        ) : (
+          <View style={{ paddingHorizontal: 20, gap: 10 }}>
+            <Txt size={14.5} lh={21} color={p.dim}>
+              {`Review: recall its ${card.focusPoints.length === 1 ? 'key point' : `${card.focusPoints.length} key points`} before you look.`}
             </Txt>
-          </Card>
-        ))}
-      </View>
+            <GhostButton label="Show the points" onPress={() => setShown(true)} />
+          </View>
+        )
+      ) : null}
 
       <View
         style={{
@@ -147,12 +232,9 @@ export default function Player() {
             From your material
           </Txt>
           <Txt role="mono" size={10.5} color={p.dim}>
-            BIO101_Handout3.pdf · p. 12–14
+            {[session.section.fileName ?? 'Your file', pages].filter(Boolean).join(' · ')}
           </Txt>
         </View>
-        <Txt role="bodySemi" size={13} color={p.ink}>
-          Open
-        </Txt>
       </View>
     </HeroScreen>
   );

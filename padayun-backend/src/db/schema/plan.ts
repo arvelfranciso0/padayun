@@ -60,6 +60,9 @@ export const sessionBlock = snakeCase.table(
     parts: integer().notNull().default(1),
     firstConcept: integer(),
     lastConcept: integer(),
+    /** When the student finished it, and their own date then. Set once: finishing again changes nothing. */
+    completedAt: timestamp({ withTimezone: true }),
+    completedOn: date({ mode: "string" }),
   },
   (t) => [
     // Also the index for reading a plan night by night.
@@ -70,5 +73,6 @@ export const sessionBlock = snakeCase.table(
       "session_block_concepts",
       sql`(${t.firstConcept} is null) = (${t.lastConcept} is null) and (${t.firstConcept} is null or (${t.firstConcept} >= 0 and ${t.lastConcept} >= ${t.firstConcept}))`,
     ),
+    check("session_block_completed", sql`(${t.completedAt} is null) = (${t.completedOn} is null)`),
   ],
 );

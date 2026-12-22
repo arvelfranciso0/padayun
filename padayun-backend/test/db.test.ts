@@ -249,7 +249,7 @@ describe.skipIf(!url)("database", () => {
       expect(await violation(database.db.insert(plan).values(values))).toBe("plan_topic_id_key");
     });
 
-    it("refuses a session with no minutes, a part past its parts, or a concept range that runs backwards", async () => {
+    it("refuses a session with no minutes, a part past its parts, a concept range that runs backwards, or half a completion", async () => {
       const { plan: p, section: s } = await newPlan();
       const at = (sortOrder: number, values: Partial<typeof sessionBlock.$inferInsert>) =>
         database.db
@@ -263,6 +263,8 @@ describe.skipIf(!url)("database", () => {
       expect(await violation(at(4, { firstConcept: 2, lastConcept: 1 }))).toBe("session_block_concepts");
       expect(await violation(at(5, { firstConcept: 0 }))).toBe("session_block_concepts");
       expect(await violation(at(6, { firstConcept: -1, lastConcept: 0 }))).toBe("session_block_concepts");
+      expect(await violation(at(7, { completedAt: new Date() }))).toBe("session_block_completed");
+      expect(await violation(at(8, { completedOn: "2027-01-01" }))).toBe("session_block_completed");
       expect(await violation(at(0, {}))).toBe("session_block_plan_id_on_sort_order_unique");
     });
   });

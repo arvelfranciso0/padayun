@@ -35,6 +35,8 @@ export type ApiPlanSession = {
   /** Where a session split across nights is: part 2 of 3. */
   part: number;
   parts: number;
+  /** The student's date when they finished it, or null. */
+  completedOn: CalendarDate | null;
   section: { id: string; title: string; fileName: string | null };
   concepts: { id: string; name: string }[];
 };
@@ -84,6 +86,7 @@ export function useBuildPlan(topicId: string) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) }),
         queryClient.invalidateQueries({ queryKey: planKeys.calendarAll(userId) }),
+        queryClient.invalidateQueries({ queryKey: planKeys.tonightAll(userId) }),
       ]);
     },
   });

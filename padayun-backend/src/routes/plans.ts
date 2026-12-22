@@ -5,6 +5,7 @@ import type { Auth } from "../auth/index.js";
 import { isCalendarDate } from "../lib/calendar-date.js";
 import { idParam, parseOr400 } from "../lib/validate.js";
 import { currentUser, requireAuth } from "../middleware/require-auth.js";
+import type { TonightRow } from "../repositories/plan-repository.js";
 import type { PlanService, PlanView } from "../services/plan-service.js";
 
 const calendarDate = (what: string) =>
@@ -16,6 +17,35 @@ const calendarDate = (what: string) =>
 const buildBody = z.strictObject({ today: calendarDate("today") });
 
 const calendarQuery = z.object({ from: calendarDate("the start"), to: calendarDate("the end") });
+
+const tonightQuery = z.object({ today: calendarDate("today") });
+
+/** POST /api/sessions/:id/complete. `doneOn` is the student's date when they finished, sent late if they were offline. */
+const completeBody = z.strictObject({ doneOn: calendarDate("the day you finished") });
+
+const pages = (start: number | null, end: number | null) => (start === null ? null : { start, end: end ?? start });
+
+/** A session to study, with everything the player shows. Names and text come from the student's files: text only (§6). */
+function tonightJson(s: TonightRow) {
+  return {
+    id: s.id,
+    on: s.on,
+    type: s.type,
+    minutes: s.minutes,
+    part: s.part,
+    parts: s.parts,
+    completedOn: s.completedOn,
+    topic: { id: s.topicId, name: s.topicName, kind: s.topicKind, deadline: s.deadline },
+    section: { id: s.sectionId, title: s.sectionTitle, fileName: s.fileName, pages: pages(s.sectionPageStart, s.sectionPageEnd) },
+    concepts: s.concepts.map((c) => ({
+      id: c.id,
+      name: c.name,
+      lede: c.lede,
+      focusPoints: c.focusPoints,
+      pages: pages(c.pageStart, c.pageEnd),
+    })),
+  };
+}
 
 /**
  * The fields the app sees, one by one. Section titles and concept names
@@ -37,6 +67,7 @@ function planJson(view: PlanView) {
       minutes: s.minutes,
       part: s.part,
       parts: s.parts,
+      completedOn: s.completedOn,
       section: { id: s.sectionId, title: s.sectionTitle, fileName: s.fileName },
       concepts: s.concepts,
     })),
@@ -69,6 +100,22 @@ export function plansRouter({ auth, plans }: { auth: Auth; plans: PlanService })
       days: days.map((d) => ({ date: d.on, topicId: d.topicId, name: d.name, minutes: d.minutes, sessions: d.sessions })),
       deadlines: deadlines.map((d) => ({ date: d.on, topicId: d.topicId, name: d.name, kind: d.kind })),
     });
+  });
+
+  router.get("/api/tonight", signedIn, async (req, res) => {
+    const { today } = parseOr400(tonightQuery, req.query);
+    const rows = await plans.tonight(currentUser(res).id, today);
+    res.json({
+      today,
+      sessions: rows.filter((r) => r.on === today).map(tonightJson),
+      missed: rows.filter((r) => r.on < today).map(tonightJson),
+    });
+  });
+
+  router.post("/api/sessions/:id/complete", signedIn, async (req, res) => {
+    const { doneOn } = parseOr400(completeBody, req.body);
+    const done = await plans.complete(currentUser(res).id, idParam(req.params), doneOn);
+    res.json({ session: { id: done.id, on: done.on, completedOn: done.completedOn } });
   });
 
   return router;

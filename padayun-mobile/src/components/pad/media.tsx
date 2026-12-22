@@ -46,7 +46,7 @@ export function Header({
         gap: 10,
       }}>
       <View style={{ width: 44 }}>
-        {onBack ? <IconButton name={backIcon} onPress={onBack} accessibilityLabel="Back" /> : null}
+        {onBack ? <IconButton name={backIcon} onPress={onBack} accessibilityLabel={backIcon === 'close' ? 'Close' : 'Back'} /> : null}
       </View>
       <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
         <Txt role="display" size={18} tracking={-0.4} numberOfLines={1}>
@@ -577,7 +577,7 @@ export function HeroScreen({
             flexDirection: 'row',
             justifyContent: 'space-between',
           }}>
-          {onBack ? <IconButton name={backIcon} variant="card" onPress={onBack} accessibilityLabel="Back" /> : <View />}
+          {onBack ? <IconButton name={backIcon} variant="card" onPress={onBack} accessibilityLabel={backIcon === 'close' ? 'Close' : 'Back'} /> : <View />}
           {right}
         </View>
 

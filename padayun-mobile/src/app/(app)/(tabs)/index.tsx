@@ -23,6 +23,7 @@ import { EMPTY_STATES } from '@/data/fixtures';
 import { COVERS } from '@/data/images';
 import { SESSION_LABEL, sessionTitle, usePlan } from '@/data/plans';
 import { useProfile } from '@/data/profile';
+import { useTonight } from '@/data/tonight';
 import { filesLabel, KIND_LABEL, TOPIC_KINDS, type TopicView, useTopics, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/api';
@@ -182,19 +183,24 @@ function TopicCover({ topic }: { topic: TopicView }) {
   );
 }
 
-/** Tonight for the soonest topic with a plan: its minutes and sessions, or when the next night is. */
+/**
+ * Tonight across every topic: what's left to do, carried nights included;
+ * when nothing is due, when the soonest topic picks up again.
+ */
 function TonightCard({ topic }: { topic: TopicView }) {
   const p = usePalette();
   const plan = usePlan(topic.id);
+  const { tonight } = useTonight();
   const now = today();
   const openPlan = () => router.push({ pathname: '/topic/[id]/plan', params: { id: topic.id } });
 
   if (plan.isError) return <LoadError message={errorMessage(plan.error)} onRetry={() => plan.refetch()} />;
-  if (plan.data === undefined) return <Loading label="Loading tonight" />;
+  if (plan.data === undefined || tonight === undefined) return <Loading label="Loading tonight" />;
   if (plan.data === null) return <NoPlanYet topic={{ ...topic, stage: 'analysed' }} />;
 
-  const sessions = plan.data.sessions.filter((s) => s.on === now);
-  const minutes = sessions.reduce((sum, s) => sum + s.minutes, 0);
+  const due = [...tonight.missed, ...tonight.sessions];
+  const todo = due.filter((s) => !s.completedOn);
+  const minutes = todo.reduce((sum, s) => sum + s.minutes, 0);
   const next = plan.data.sessions.find((s) => s.on > now);
   const nextMinutes = next ? plan.data.sessions.filter((s) => s.on === next.on).reduce((sum, s) => sum + s.minutes, 0) : 0;
 
@@ -213,12 +219,12 @@ function TonightCard({ topic }: { topic: TopicView }) {
       </View>
       <View style={{ flex: 1, gap: 4 }}>
         <Txt role="display" size={16}>
-          {sessions.length ? `${minutes} min tonight` : 'Nothing planned tonight'}
+          {todo.length ? `${minutes} min tonight` : due.length ? 'Done for tonight' : 'Nothing planned tonight'}
         </Txt>
-        {sessions.length ? (
-          sessions.map((s) => (
-            <Txt key={s.id} size={13.5} lh={20} color={p.dim} numberOfLines={1}>
-              {`${SESSION_LABEL[s.type]} · ${sessionTitle(s)} · ${s.minutes} min`}
+        {todo.length ? (
+          todo.map((s) => (
+            <Txt key={s.id} size={13.5} lh={20} color={s.on < now ? p.flare : p.dim} numberOfLines={1}>
+              {`${s.on < now ? `Missed ${shortDay(s.on)} · ` : ''}${SESSION_LABEL[s.type]} · ${sessionTitle(s)} · ${s.minutes} min`}
             </Txt>
           ))
         ) : (
@@ -228,9 +234,13 @@ function TonightCard({ topic }: { topic: TopicView }) {
               : `Every planned night for ${topic.title} is behind you.`}
           </Txt>
         )}
-        <Pressable onPress={openPlan} hitSlop={6} accessibilityRole="link" style={{ alignSelf: 'flex-start', paddingTop: 4 }}>
+        <Pressable
+          onPress={todo.length ? () => router.push('/tonight') : openPlan}
+          hitSlop={6}
+          accessibilityRole="link"
+          style={{ alignSelf: 'flex-start', paddingTop: 4 }}>
           <Txt role="bodySemi" size={13.5} color={p.ink}>
-            See the plan
+            {todo.length ? 'Start tonight' : 'See the plan'}
           </Txt>
         </Pressable>
       </View>
