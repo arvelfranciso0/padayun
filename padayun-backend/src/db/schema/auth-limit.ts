@@ -2,40 +2,57 @@ import { sql } from "drizzle-orm";
 import { check, integer, pgEnum, primaryKey, snakeCase, text, timestamp } from "drizzle-orm/pg-core";
 
 /**
- * What is counted per email: codes sent to it, and wrong guesses at each kind
- * of code, counted apart so guessing at one kind can't lock the owner out of
- * another (wrong verify-email codes don't block a password reset).
+ * The kinds of code the app emails. Each is limited apart, so using up one
+ * kind can't lock the owner out of another: a burst of verification codes or
+ * wrong guesses at them doesn't block a password reset.
  */
-export const authLimitAction = pgEnum("auth_limit_action", [
-  "code_sent",
-  "wrong_verification_code",
-  "wrong_reset_code",
-  "wrong_email_change_code",
-]);
+export const authCodeKind = pgEnum("auth_code_kind", ["verification", "reset", "email_change"]);
 
 /**
- * Per-account auth limits (src/auth/account-limits.ts). Better Auth's own
- * `rate_limit` counts per IP; this counts per email, so spreading guesses
- * over many addresses doesn't help. One fixed window per email and action.
+ * Per-account code limits (src/auth/account-limits.ts). Better Auth's own
+ * `rate_limit` counts per IP; these count per email, so spreading requests
+ * over many addresses doesn't help.
  *
- * Not tied to `user`: the limit applies just the same to an email with no
- * account, or the answers would tell an attacker which emails have one.
+ * Neither table is tied to `user`: the limits apply just the same to an email
+ * with no account, or the answers would tell an attacker which emails have
+ * one. `emailKey` is an HMAC-SHA256 of the normalised email, keyed with the
+ * auth secret, so neither table holds a list of addresses.
  */
-export const authLimit = snakeCase.table(
-  "auth_limit",
+
+/** Codes emailed to one address, per kind, in a fixed window. */
+export const authCodeSend = snakeCase.table(
+  "auth_code_send",
   {
-    /**
-     * HMAC-SHA256 of the normalised email, keyed with the auth secret, so the
-     * table holds no list of addresses (including ones that never signed up).
-     */
     emailKey: text().notNull(),
-    action: authLimitAction().notNull(),
+    kind: authCodeKind().notNull(),
     /** When this window began. Stored to the millisecond, so a JS Date round-trips exactly. */
     windowStart: timestamp({ withTimezone: true }).notNull(),
     count: integer().notNull(),
   },
   (t) => [
-    primaryKey({ columns: [t.emailKey, t.action] }),
-    check("auth_limit_count_not_negative", sql`${t.count} >= 0`),
+    primaryKey({ columns: [t.emailKey, t.kind] }),
+    check("auth_code_send_count_not_negative", sql`${t.count} >= 0`),
+  ],
+);
+
+/**
+ * Wrong codes in a row for one address, per kind. Past the first few, each
+ * one makes the next guess wait longer. A right code clears the row, and a
+ * day without a wrong code forgets it.
+ */
+export const authCodeFailure = snakeCase.table(
+  "auth_code_failure",
+  {
+    emailKey: text().notNull(),
+    kind: authCodeKind().notNull(),
+    failures: integer().notNull(),
+    /** The latest wrong code. Stored to the millisecond, so a JS Date round-trips exactly. */
+    lastFailedAt: timestamp({ withTimezone: true }).notNull(),
+    /** The one before it, so a guess that turns out not to count can be given back exactly. */
+    previousFailedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.emailKey, t.kind] }),
+    check("auth_code_failure_failures_not_negative", sql`${t.failures} >= 0`),
   ],
 );

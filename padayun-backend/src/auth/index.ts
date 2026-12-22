@@ -12,14 +12,7 @@ import type { Database } from "../db/index.js";
 import * as schema from "../db/schema/index.js";
 import { logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
-import {
-  type AccountLimits,
-  createAccountLimits,
-  type Held,
-  type LimitAction,
-  waitFor,
-  type WrongCodeAction,
-} from "./account-limits.js";
+import { type AccountLimits, type CodeKind, createAccountLimits, type Held, waitFor } from "./account-limits.js";
 import { CODE_EXPIRES_IN_SECONDS, codeEmail } from "./emails.js";
 import { authLog, reportAuthError } from "./log.js";
 import { isStrongEnough, PASSWORD_LENGTH, WEAK_PASSWORD_MESSAGE } from "./password.js";
@@ -84,42 +77,44 @@ const invalidCode = () => new APIError("BAD_REQUEST", { code: "INVALID_OTP", mes
 /** Where an endpoint finds the address its code goes to (or came from). */
 type AddressFrom = "email" | "newEmail" | "session";
 
+/** Where an endpoint's code goes or comes from, and which kind it is ("by-type": its body's `type`). */
+type CodeAt = { from: AddressFrom; kind: CodeKind | "by-type" };
+
 /**
  * Endpoints that email a code, for the per-account send limit. Counted
  * whether or not an email actually goes out (unknown address, verified
  * address, taken email on sign-up): a limit that only some addresses hit
  * would tell an attacker which ones have accounts.
  */
-const SENDS_CODE: Record<string, AddressFrom> = {
-  "/sign-up/email": "email",
-  "/send-verification-email": "email",
-  [SEND_CODE]: "email",
-  "/email-otp/request-password-reset": "email",
+const SENDS_CODE: Record<string, CodeAt> = {
+  "/sign-up/email": { from: "email", kind: "verification" },
+  "/send-verification-email": { from: "email", kind: "verification" },
+  [SEND_CODE]: { from: "email", kind: "by-type" },
+  "/email-otp/request-password-reset": { from: "email", kind: "reset" },
   // To the new address. The code it checks from the current one is below.
-  "/email-otp/request-email-change": "newEmail",
+  "/email-otp/request-email-change": { from: "newEmail", kind: "email_change" },
 };
 
-/**
- * Endpoints that check a code, for the per-account failure limit: whose
- * address the code was sent to, and which kind of code it is.
- */
-const CHECKS_CODE: Record<string, { from: AddressFrom; kind: WrongCodeAction | "by-type" }> = {
+/** Endpoints that check a code, for the per-account wrong-code limit. */
+const CHECKS_CODE: Record<string, CodeAt> = {
   "/email-otp/check-verification-otp": { from: "email", kind: "by-type" },
-  [VERIFY_EMAIL]: { from: "email", kind: "wrong_verification_code" },
-  "/email-otp/reset-password": { from: "email", kind: "wrong_reset_code" },
+  [VERIFY_EMAIL]: { from: "email", kind: "verification" },
+  "/email-otp/reset-password": { from: "email", kind: "reset" },
   // The current address's code, which is an email-verification code.
-  "/email-otp/request-email-change": { from: "session", kind: "wrong_verification_code" },
-  "/email-otp/change-email": { from: "newEmail", kind: "wrong_email_change_code" },
+  "/email-otp/request-email-change": { from: "session", kind: "verification" },
+  "/email-otp/change-email": { from: "newEmail", kind: "email_change" },
 };
 
 /**
- * check-verification-otp's `type`, as the kind of code it checks. Its other
- * types can't reach a code: sign-in codes are never sent, and change-email
- * codes are filed under the user's id, which its email check refuses.
+ * A `type` in the body, as the kind of code it sends or checks. The other
+ * types never reach a code: sign-in codes are switched off (refused below),
+ * and the plugin refuses change-email on send-verification-otp; on
+ * check-verification-otp those codes are filed under the user's id, which its
+ * email check refuses. So they count nothing.
  */
-const KIND_OF_TYPE = new Map<unknown, WrongCodeAction>([
-  ["email-verification", "wrong_verification_code"],
-  ["forget-password", "wrong_reset_code"],
+const KIND_OF_TYPE = new Map<unknown, CodeKind>([
+  ["email-verification", "verification"],
+  ["forget-password", "reset"],
 ]);
 
 /**
@@ -132,25 +127,21 @@ const NEEDS_SESSION = new Set(["/email-otp/request-email-change", "/email-otp/ch
 /** The plugin's answers to a code that didn't check out. Any other outcome gives the attempt back. */
 const CODE_FAILURES = new Set(["INVALID_OTP", "OTP_EXPIRED", "TOO_MANY_ATTEMPTS"]);
 
-const TOO_MANY_WRONG_CODES = {
-  code: "TOO_MANY_WRONG_CODES",
-  message: (wait: string) =>
-    `Too many wrong codes for this email, so we've paused codes for it to keep the account safe. ` +
-    `Try again in ${wait}.`,
-};
-
-const LIMITED: Record<LimitAction, { code: string; message: (wait: string) => string }> = {
-  code_sent: {
+const LIMITED: Record<Held["limit"], { code: string; message: (wait: string) => string }> = {
+  send: {
     code: "TOO_MANY_CODES",
     message: (wait) =>
       `We've sent this email several codes in the last hour. Use the newest one, or ask again in ${wait}.`,
   },
-  wrong_verification_code: TOO_MANY_WRONG_CODES,
-  wrong_reset_code: TOO_MANY_WRONG_CODES,
-  wrong_email_change_code: TOO_MANY_WRONG_CODES,
+  failure: {
+    code: "TOO_MANY_WRONG_CODES",
+    message: (wait) =>
+      `That's several wrong codes in a row, so we've paused codes for this email to keep the account safe. ` +
+      `Try again in ${wait}.`,
+  },
 };
 
-/** Failure attempts held by each request, until its after-hook knows whether the code was wrong. */
+/** Wrong-code attempts held by each request, until its after-hook knows whether the code was wrong. */
 const heldFailures = new WeakMap<Request, Held[]>();
 
 /**
@@ -198,20 +189,23 @@ function guardFor(limits: AccountLimits) {
       const value = from === "session" ? session?.user.email : from && body[from];
       return typeof value === "string" ? value : undefined;
     };
-    const wanted: [LimitAction, string][] = [];
-    const check = CHECKS_CODE[ctx.path];
-    const kind = check?.kind === "by-type" ? KIND_OF_TYPE.get(body.type) : check?.kind;
-    const checked = counted && kind && addressOf(check?.from);
-    if (kind && checked) wanted.push([kind, checked]);
-    const sentTo = counted && addressOf(SENDS_CODE[ctx.path]);
-    if (sentTo) wanted.push(["code_sent", sentTo]);
+    const counting = (at: CodeAt | undefined) => {
+      const kind = at?.kind === "by-type" ? KIND_OF_TYPE.get(body.type) : at?.kind;
+      const address = counted && addressOf(at?.from);
+      return kind && address ? { kind, address } : undefined;
+    };
+    const wanted: { limit: Held["limit"]; kind: CodeKind; address: string }[] = [];
+    const checked = counting(CHECKS_CODE[ctx.path]);
+    if (checked) wanted.push({ limit: "failure", ...checked });
+    const sent = counting(SENDS_CODE[ctx.path]);
+    if (sent) wanted.push({ limit: "send", ...sent });
 
     const held: Held[] = [];
-    for (const [action, address] of wanted) {
-      const taken = await limits.take(action, address);
+    for (const { limit, kind, address } of wanted) {
+      const taken = limit === "send" ? await limits.takeSend(kind, address) : await limits.takeFailure(kind, address);
       if (!taken.ok) {
         await Promise.all(held.map((h) => limits.release(h)));
-        const { code, message } = LIMITED[action];
+        const { code, message } = LIMITED[limit];
         throw new APIError(
           "TOO_MANY_REQUESTS",
           { code, message: message(waitFor(taken.retryAfterSeconds)) },
@@ -222,7 +216,7 @@ function guardFor(limits: AccountLimits) {
     }
     // A check is counted as a failure now and given back once it passes
     // (releaseHeldFailures), so concurrent guesses can't all start under the limit.
-    const failures = held.filter((h) => h.action !== "code_sent");
+    const failures = held.filter((h) => h.limit === "failure");
     if (failures.length > 0 && ctx.request) heldFailures.set(ctx.request, failures);
 
     const email = typeof body.email === "string" ? body.email.toLowerCase() : undefined;
@@ -250,25 +244,28 @@ function guardFor(limits: AccountLimits) {
 }
 
 /**
- * After every auth endpoint: a check held as a failure that didn't fail
- * (right code, or refused for another reason before a code was compared) is
- * given back. A failure to give it back only over-counts by one, so it's
- * logged rather than failing a request that otherwise succeeded.
+ * After every auth endpoint, a check held as a wrong code is settled:
+ * - wrong (or expired) code: it stays counted;
+ * - right code: that kind's streak of wrong codes is cleared;
+ * - refused for another reason before a code was compared: given back.
+ * Failing to settle only over-counts, so it's logged rather than failing a
+ * request that otherwise succeeded.
  */
-function releaseHeldFailures(limits: AccountLimits) {
+function settleHeldFailures(limits: AccountLimits) {
   return createAuthMiddleware(async (ctx) => {
     const held = ctx.request && heldFailures.get(ctx.request);
     if (!held) return;
     heldFailures.delete(ctx.request!);
 
     const returned: unknown = ctx.context.returned;
-    const code = isAPIError(returned) ? (returned.body as { code?: unknown } | undefined)?.code : undefined;
+    const failed = isAPIError(returned);
+    const code = failed ? (returned.body as { code?: unknown } | undefined)?.code : undefined;
     if (typeof code === "string" && CODE_FAILURES.has(code)) return;
 
     try {
-      await Promise.all(held.map((h) => limits.release(h)));
+      await Promise.all(held.map((h) => (failed ? limits.release(h) : limits.clearFailures(h))));
     } catch (err) {
-      logger.warn({ err }, "auth: giving back a code attempt failed");
+      logger.warn({ err }, "auth: settling a code attempt failed");
     }
   });
 }
@@ -399,7 +396,7 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
     },
     onAPIError: { onError: reportAuthError(logger) },
 
-    hooks: { before: guardFor(limits), after: releaseHeldFailures(limits) },
+    hooks: { before: guardFor(limits), after: settleHeldFailures(limits) },
 
     plugins: [
       expo(),

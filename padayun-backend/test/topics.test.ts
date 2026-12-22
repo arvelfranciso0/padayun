@@ -36,7 +36,9 @@ describe.skipIf(!url)("topics", () => {
 
   beforeAll(async () => {
     database = createDatabase(url!);
-    await database.db.execute(sql`truncate "user", verification, rate_limit, auth_limit cascade`);
+    await database.db.execute(
+      sql`truncate "user", verification, rate_limit, auth_code_send, auth_code_failure cascade`,
+    );
     const mail = captureMailer();
     app = createApp({
       config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
