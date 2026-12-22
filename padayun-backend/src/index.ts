@@ -15,7 +15,7 @@ const auth = createAuth({
   settings: { ...authSettings, webOrigins: env.CORS_ORIGINS },
   mailer,
 });
-const app = createApp({ checks: { database: database.ping }, auth });
+const app = createApp({ checks: { database: database.ping }, auth, db: database.db });
 
 const server = app.listen(env.PORT, (error) => {
   if (error) {

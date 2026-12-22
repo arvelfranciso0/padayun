@@ -13,6 +13,7 @@ import * as schema from "../db/schema/index.js";
 import { logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
 import { CODE_EXPIRES_IN_SECONDS, codeEmail } from "./emails.js";
+import { authLog, reportAuthError } from "./log.js";
 import { isStrongEnough, PASSWORD_LENGTH, WEAK_PASSWORD_MESSAGE } from "./password.js";
 
 /** The app's URL scheme (app.json `scheme`). The Expo client sends it as the request's origin. */
@@ -247,8 +248,10 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
 
     logger: {
       level: "warn",
-      log: (level, message, ...args) => logger[level]({ args }, `auth: ${message}`),
+      // Better Auth passes its adapter's query errors here, outside the `err` key.
+      log: authLog(logger),
     },
+    onAPIError: { onError: reportAuthError(logger) },
 
     hooks: { before: guard },
 

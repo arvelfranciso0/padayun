@@ -5,12 +5,16 @@ import helmet from "helmet";
 
 import type { Auth } from "./auth/index.js";
 import { env, type Env } from "./config/env.js";
+import type { Database } from "./db/index.js";
 import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
 import healthRouter from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
+import { createTopicRepository } from "./repositories/topic-repository.js";
 import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
+import { topicsRouter } from "./routes/topics.js";
+import { createTopicService } from "./services/topic-service.js";
 
 /**
  * Builds the Express app without listening, so tests can drive it with
@@ -30,11 +34,21 @@ export function createApp({
   config = env,
   checks,
   auth,
+  db,
+  now,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
   /** Dependency pings for GET /ready. Tests pass fakes. */
   checks: ReadinessChecks;
   auth: Auth;
+  /**
+   * The database behind the resource routes (topics, and what follows).
+   * index.ts always passes it. Optional only so tests that never reach those
+   * routes needn't build one; without it the routes aren't mounted at all.
+   */
+  db?: Database;
+  /** The clock the services read "today" from. Tests pass a fixed one. */
+  now?: () => Date;
 }) {
   const app = express();
 
@@ -59,6 +73,11 @@ export function createApp({
   app.use(healthRouter);
   app.use(readyRouter(checks));
   app.use(meRouter(auth));
+  if (db) {
+    // routes -> services -> repositories (CLAUDE.md §4).
+    const topics = createTopicService({ topics: createTopicRepository(db), ...(now && { now }) });
+    app.use(topicsRouter({ auth, topics }));
+  }
 
   app.use(notFound);
   app.use(errorHandler);
