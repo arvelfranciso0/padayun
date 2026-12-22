@@ -20,6 +20,16 @@ import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
 import { holdPassword } from '@/lib/held-password';
+import {
+  hardToGuess,
+  longEnough,
+  passwordIssue,
+  passwordLength,
+  passwordStrength,
+  PASSWORD_MAX,
+  PASSWORD_MIN,
+  type PasswordContext,
+} from '@/lib/password-policy';
 
 import { Card, Kicker, Logo, Rise, Txt } from './base';
 import { PrimaryButton } from './controls';
@@ -31,10 +41,18 @@ export type TextInputHandle = ComponentRef<typeof TextInput>;
 
 export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Better Auth's default minimum is 8; the letter+number rule is ours. */
+/**
+ * The rules shown under a new password, live (lib/password-policy.ts; the
+ * server checks again, and against breached passwords). No character-mix
+ * rule: length and not-guessable are what make a password hard to crack.
+ */
 export const PASSWORD_RULES = [
-  { id: 'length', label: 'At least 8 characters', test: (v: string) => v.length >= 8 },
-  { id: 'mix', label: 'A letter and a number', test: (v: string) => /[A-Za-z]/.test(v) && /\d/.test(v) },
+  { id: 'length', label: `${PASSWORD_MIN} to ${PASSWORD_MAX} characters, spaces welcome`, test: (v: string) => longEnough(v) },
+  {
+    id: 'guess',
+    label: 'Not common, and not your name or email',
+    test: (v: string, context?: PasswordContext) => passwordLength(v) > 0 && hardToGuess(v, context),
+  },
 ] as const;
 
 type Field = 'name' | 'email' | 'password' | 'confirm';
@@ -74,8 +92,10 @@ export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
   if (!EMAIL.test(values.email.trim())) {
     errors.email = values.email ? 'That email looks incomplete, like name@school.edu.' : 'Enter your email.';
   }
+  const context = { email: values.email.trim(), name: values.name.trim() };
   if (isSignup) {
-    if (!PASSWORD_RULES.every((r) => r.test(values.password))) errors.password = 'Your password needs both rules below.';
+    const issue = passwordIssue(values.password, context);
+    if (issue) errors.password = issue;
     if (!values.confirm) errors.confirm = 'Type your password again.';
     else if (values.confirm !== values.password) errors.confirm = 'Passwords don’t match.';
   } else if (!values.password) {
@@ -235,9 +255,7 @@ export function AuthScreen({ mode }: { mode: 'login' | 'signup' }) {
               {isSignup ? (
                 <>
                   <View style={{ gap: 6, paddingHorizontal: 6 }}>
-                    {PASSWORD_RULES.map((rule) => (
-                      <Check key={rule.id} ok={rule.test(values.password)} label={rule.label} />
-                    ))}
+                    <PasswordChecks value={values.password} context={context} />
                   </View>
 
                   <AuthField
@@ -424,6 +442,45 @@ export function AuthField({
         </Txt>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * The rules for a new password, ticked as they're met, and a rough
+ * strength meter under them: four segments and a word, read out by screen
+ * readers as one line. Jade and dim only: a weak password isn't a failure
+ * (coral is kept for those), just not finished yet.
+ */
+export function PasswordChecks({ value, context }: { value: string; context?: PasswordContext }) {
+  const p = usePalette();
+  const { score, label } = passwordStrength(value, context);
+  const fill = score >= 2 ? p.ink : p.dim;
+
+  return (
+    <>
+      {PASSWORD_RULES.map((rule) => (
+        <Check key={rule.id} ok={rule.test(value, context)} label={rule.label} />
+      ))}
+      {value ? (
+        <View
+          accessible
+          accessibilityLabel={`Password strength: ${label}`}
+          accessibilityLiveRegion="polite"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 2 }}>
+          <View style={{ flexDirection: 'row', gap: 4, flex: 1 }}>
+            {[1, 2, 3].map((n) => (
+              <View
+                key={n}
+                style={{ flex: 1, height: 4, borderRadius: Radius.pill, backgroundColor: score >= n ? fill : p.line }}
+              />
+            ))}
+          </View>
+          <Txt role="mono" size={11} color={score >= 2 ? p.ink : p.dim}>
+            {label}
+          </Txt>
+        </View>
+      ) : null}
+    </>
   );
 }
 

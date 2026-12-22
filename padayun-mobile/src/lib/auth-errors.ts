@@ -10,6 +10,9 @@ export type AuthError = { code?: string; message?: string; status?: number } | n
  */
 const SERVER_WORDED = new Set([
   'WEAK_PASSWORD',
+  'BREACHED_PASSWORD',
+  'SAME_PASSWORD',
+  'TOO_MANY_WRONG_PASSWORDS',
   'PASSWORD_REQUIRED',
   'TOO_MANY_CODES',
   'TOO_MANY_WRONG_CODES',

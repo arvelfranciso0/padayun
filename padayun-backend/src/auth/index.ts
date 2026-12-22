@@ -4,7 +4,6 @@ import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { expo } from "@better-auth/expo";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
-import { hashPassword } from "better-auth/crypto";
 import { emailOTP } from "better-auth/plugins";
 import { and, eq } from "drizzle-orm";
 
@@ -15,9 +14,11 @@ import type { Mailer } from "../lib/mailer.js";
 import type { Storage } from "../lib/storage.js";
 import { userPrefix } from "../services/material-rules.js";
 import { type AccountLimits, type CodeKind, createAccountLimits, type Held, waitFor } from "./account-limits.js";
-import { CODE_EXPIRES_IN_SECONDS, codeEmail } from "./emails.js";
+import type { BreachCheck } from "./breached.js";
+import { CODE_EXPIRES_IN_SECONDS, codeEmail, passwordChangedEmail } from "./emails.js";
 import { authLog, reportAuthError } from "./log.js";
-import { isStrongEnough, PASSWORD_LENGTH, WEAK_PASSWORD_MESSAGE } from "./password.js";
+import { BETTER_AUTH_LENGTH, normalisePassword, type PasswordContext, passwordProblem } from "./password.js";
+import { hashPassword, needsRehash, paddedHasher } from "./password-hash.js";
 
 /** The app's URL scheme (app.json `scheme`). The Expo client sends it as the request's origin. */
 export const APP_ORIGIN = "padayunmobile://";
@@ -58,6 +59,8 @@ const DISABLED_PATHS = [
   "/verify-email",
   "/change-email",
   "/delete-user/callback",
+  // Checks a password without counting wrong ones per account, and the app never calls it.
+  "/verify-password",
 ];
 
 /**
@@ -77,6 +80,8 @@ const NEW_PASSWORD_FIELD: Record<string, "password" | "newPassword"> = {
 
 const VERIFY_EMAIL = "/email-otp/verify-email";
 const SEND_CODE = "/email-otp/send-verification-otp";
+const SIGN_IN = "/sign-in/email";
+const CHANGE_PASSWORD = "/change-password";
 
 /** The email-otp plugin's own wrong-code error, so a refusal here looks no different. */
 const invalidCode = () => new APIError("BAD_REQUEST", { code: "INVALID_OTP", message: "Invalid OTP" });
@@ -102,8 +107,16 @@ const SENDS_CODE: Record<string, CodeAt> = {
   "/email-otp/request-email-change": { from: "newEmail", kind: "email_change" },
 };
 
-/** Endpoints that check a code, for the per-account wrong-code limit. */
+/**
+ * Endpoints that check a code or a password, for the per-account limit on
+ * wrong ones. A password is counted against the address it's for whether
+ * or not that address has an account, as codes are, so the limit can't be
+ * used to learn which emails have one.
+ */
 const CHECKS_CODE: Record<string, CodeAt> = {
+  [SIGN_IN]: { from: "email", kind: "password" },
+  [CHANGE_PASSWORD]: { from: "session", kind: "password" },
+  "/delete-user": { from: "session", kind: "password" },
   "/email-otp/check-verification-otp": { from: "email", kind: "by-type" },
   [VERIFY_EMAIL]: { from: "email", kind: "verification" },
   "/email-otp/reset-password": { from: "email", kind: "reset" },
@@ -129,10 +142,10 @@ const KIND_OF_TYPE = new Map<unknown, CodeKind>([
  * email, so they count nothing: otherwise anyone could name someone else's
  * address as `newEmail` and use up its limits.
  */
-const NEEDS_SESSION = new Set(["/email-otp/request-email-change", "/email-otp/change-email"]);
+const NEEDS_SESSION = new Set(["/email-otp/request-email-change", "/email-otp/change-email", CHANGE_PASSWORD, "/delete-user"]);
 
-/** The plugin's answers to a code that didn't check out. Any other outcome gives the attempt back. */
-const CODE_FAILURES = new Set(["INVALID_OTP", "OTP_EXPIRED", "TOO_MANY_ATTEMPTS"]);
+/** Better Auth's answers to a code or password that didn't check out. Any other outcome gives the attempt back. */
+const CODE_FAILURES = new Set(["INVALID_OTP", "OTP_EXPIRED", "TOO_MANY_ATTEMPTS", "INVALID_EMAIL_OR_PASSWORD", "INVALID_PASSWORD"]);
 
 const LIMITED: Record<Held["limit"], { code: string; message: (wait: string) => string }> = {
   send: {
@@ -148,6 +161,17 @@ const LIMITED: Record<Held["limit"], { code: string; message: (wait: string) => 
   },
 };
 
+/** Said the same whether or not the email has an account: the streak is counted for any address. */
+const WRONG_PASSWORDS = {
+  code: "TOO_MANY_WRONG_PASSWORDS",
+  message: (wait: string) =>
+    `That's several wrong passwords in a row, so we've paused logging in to this account to keep it safe. ` +
+    `Try again in ${wait}, or reset your password by email now.`,
+};
+
+/** What an auth hook is handed. */
+type AuthContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
+
 /** Wrong-code attempts held by each request, until its after-hook knows whether the code was wrong. */
 const heldFailures = new WeakMap<Request, Held[]>();
 
@@ -155,9 +179,10 @@ const heldFailures = new WeakMap<Request, Held[]>();
  * Checks Better Auth doesn't make on its own, run before every auth endpoint.
  * Errors carry a stable `code` the app maps to copy.
  */
-function guardFor(limits: AccountLimits) {
+function guardFor(limits: AccountLimits, breached: BreachCheck) {
   return createAuthMiddleware(async (ctx) => {
     const body = (ctx.body ?? {}) as Record<string, unknown>;
+    const session = NEEDS_SESSION.has(ctx.path) ? await getSessionFromCtx(ctx) : undefined;
 
     const field = NEW_PASSWORD_FIELD[ctx.path];
     if (field) {
@@ -165,8 +190,25 @@ function guardFor(limits: AccountLimits) {
       if (typeof password !== "string" || password.length === 0) {
         throw new APIError("BAD_REQUEST", { code: "PASSWORD_REQUIRED", message: "Enter your password." });
       }
-      if (!isStrongEnough(password)) {
-        throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: WEAK_PASSWORD_MESSAGE });
+      const problem = passwordProblem(password, passwordContext(ctx.path, body, session?.user));
+      if (problem) throw new APIError("BAD_REQUEST", { code: problem.code, message: problem.message });
+      if (
+        ctx.path === CHANGE_PASSWORD &&
+        typeof body.currentPassword === "string" &&
+        normalisePassword(body.currentPassword) === normalisePassword(password)
+      ) {
+        throw new APIError("BAD_REQUEST", {
+          code: "SAME_PASSWORD",
+          message: "That’s your current password. Choose a new one.",
+        });
+      }
+      // Last, as it goes over the network. Unreachable answers undefined, and the password is allowed.
+      if (await breached(password)) {
+        throw new APIError("BAD_REQUEST", {
+          code: "BREACHED_PASSWORD",
+          message:
+            "That password has turned up in a data breach elsewhere, so attackers will try it. Choose one you haven’t used before.",
+        });
       }
       // Held for claimPasswordOnVerify, which runs once the code checks out.
       if (ctx.path === VERIFY_EMAIL && ctx.request) passwordToClaim.set(ctx.request, password);
@@ -190,7 +232,6 @@ function guardFor(limits: AccountLimits) {
     // Per-account limits, after the refusals above (which neither send nor
     // check a code) and before the answers below (which must count the same
     // as any other send or check, or they'd stand out).
-    const session = NEEDS_SESSION.has(ctx.path) ? await getSessionFromCtx(ctx) : undefined;
     const counted = !NEEDS_SESSION.has(ctx.path) || session;
     const addressOf = (from: AddressFrom | undefined) => {
       const value = from === "session" ? session?.user.email : from && body[from];
@@ -212,7 +253,7 @@ function guardFor(limits: AccountLimits) {
       const taken = limit === "send" ? await limits.takeSend(kind, address) : await limits.takeFailure(kind, address);
       if (!taken.ok) {
         await Promise.all(held.map((h) => limits.release(h)));
-        const { code, message } = LIMITED[limit];
+        const { code, message } = kind === "password" ? WRONG_PASSWORDS : LIMITED[limit];
         throw new APIError(
           "TOO_MANY_REQUESTS",
           { code, message: message(waitFor(taken.retryAfterSeconds)) },
@@ -247,6 +288,73 @@ function guardFor(limits: AccountLimits) {
         if (signedIn?.user.id !== found.user.id) return ctx.json({ success: true });
       }
     }
+
+    // A new password logs every other device out, whatever the request asked:
+    // someone changing it may be locking out whoever learned the old one.
+    if (ctx.path === CHANGE_PASSWORD) return { context: { body: { ...body, revokeOtherSessions: true } } };
+  });
+}
+
+/**
+ * What a new password mustn't be built from: the person's email, and on
+ * sign-up and change-password, their name. A reset and verify-email use
+ * the email in the body only, never the account behind it, so a refusal
+ * there can't tell a stranger anything about whose account it is.
+ */
+function passwordContext(path: string, body: Record<string, unknown>, user: { email: string; name: string } | undefined): PasswordContext {
+  const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+  if (path === CHANGE_PASSWORD) return { email: user?.email, name: user?.name };
+  if (path === "/sign-up/email") return { email: text(body.email), name: text(body.name) };
+  return { email: text(body.email) };
+}
+
+/**
+ * After every auth endpoint: wrong codes and passwords are settled, and a
+ * password changed or used to log in is followed up.
+ */
+function afterAuth(limits: AccountLimits, db: Database, mailer: Mailer) {
+  return createAuthMiddleware(async (ctx) => {
+    await settleHeldFailures(limits, ctx);
+    const failed = isAPIError(ctx.context.returned);
+    if (failed) return;
+    const body = (ctx.body ?? {}) as Record<string, unknown>;
+
+    // A login is the one moment the password is in hand: an account still on
+    // an older hash (Better Auth's scrypt, or Argon2id with older settings) is
+    // hashed again as it is now. Failing that only leaves the old hash, which
+    // still works, so it's logged and the login goes ahead.
+    const signedIn = ctx.context.newSession?.user.id;
+    if (ctx.path === SIGN_IN && signedIn && typeof body.password === "string") {
+      await rehashIfOld(db, signedIn, body.password).catch((err: unknown) => {
+        logger.warn({ err }, "auth: upgrading a password hash failed; the old one still works");
+      });
+    }
+
+    if (ctx.path === CHANGE_PASSWORD) {
+      const email = ctx.context.session?.user.email;
+      if (email) notifyPasswordChanged(mailer, email, "changed");
+    }
+  });
+}
+
+async function rehashIfOld(db: Database, userId: string, password: string) {
+  const [row] = await db
+    .select({ id: schema.account.id, password: schema.account.password })
+    .from(schema.account)
+    .where(and(eq(schema.account.userId, userId), eq(schema.account.providerId, "credential")))
+    .limit(1);
+  if (!row?.password || !needsRehash(row.password)) return;
+  // Only if it's still the hash just checked: a password changed meanwhile wins.
+  await db
+    .update(schema.account)
+    .set({ password: await hashPassword(password), updatedAt: new Date() })
+    .where(and(eq(schema.account.id, row.id), eq(schema.account.password, row.password)));
+}
+
+/** Not awaited, like the code emails: a slow mail provider mustn't hold up the answer. */
+function notifyPasswordChanged(mailer: Mailer, email: string, how: "changed" | "reset") {
+  mailer.send(passwordChangedEmail(email, how)).catch((err: unknown) => {
+    logger.error({ err, type: `password-${how}` }, "auth: sending a password-changed email failed");
   });
 }
 
@@ -258,8 +366,7 @@ function guardFor(limits: AccountLimits) {
  * Failing to settle only over-counts, so it's logged rather than failing a
  * request that otherwise succeeded.
  */
-function settleHeldFailures(limits: AccountLimits) {
-  return createAuthMiddleware(async (ctx) => {
+async function settleHeldFailures(limits: AccountLimits, ctx: AuthContext) {
     const held = ctx.request && heldFailures.get(ctx.request);
     if (!held) return;
     heldFailures.delete(ctx.request!);
@@ -274,7 +381,6 @@ function settleHeldFailures(limits: AccountLimits) {
     } catch (err) {
       logger.warn({ err }, "auth: settling a code attempt failed");
     }
-  });
 }
 
 /** The password sent with each verify-email request, until that request is done. */
@@ -325,20 +431,24 @@ function claimPasswordOnVerify(db: Database) {
  * database; tests build their own with a capturing mailer.
  *
  * Better Auth owns the `user`, `session`, `account`, `verification` and
- * `rate_limit` tables (src/db/schema/auth.ts), password hashing (scrypt) and
- * session rotation (CLAUDE.md §6).
+ * `rate_limit` tables (src/db/schema/auth.ts) and session rotation
+ * (CLAUDE.md §6). Passwords are hashed with Argon2id (password-hash.ts)
+ * and checked against the policy in password.ts.
  */
 export function createAuth({
   db,
   settings,
   mailer,
   storage,
+  breached,
 }: {
   db: Database;
   settings: AuthSettings;
   mailer: Mailer;
   /** Where the user's files are, so deleting the account removes them (§6). The CLI and some tests leave it out. */
   storage?: Storage;
+  /** Whether a new password is known from breaches (breached.ts). */
+  breached: BreachCheck;
 }) {
   const limits = createAccountLimits(db, settings.secret);
   // Set once the instance below exists: a new code for an email, made and
@@ -366,10 +476,19 @@ export function createAuth({
       // the same way whether or not the email is taken, so it can't be used to
       // find out who has an account.
       requireEmailVerification: true,
-      minPasswordLength: PASSWORD_LENGTH.min,
-      maxPasswordLength: PASSWORD_LENGTH.max,
+      // The policy proper is in the guard (password.ts); these only keep Better Auth's own length checks out of its way.
+      minPasswordLength: BETTER_AUTH_LENGTH.min,
+      maxPasswordLength: BETTER_AUTH_LENGTH.max,
+      password: paddedHasher(),
       // A reset is what you do when you think someone else has your password.
       revokeSessionsOnPasswordReset: true,
+      // Tell the owner, and end any streak of wrong passwords: whoever reset it holds the inbox.
+      onPasswordReset: async ({ user }) => {
+        notifyPasswordChanged(mailer, user.email, "reset");
+        await limits.clearStreak("password", user.email).catch((err: unknown) => {
+          logger.warn({ err }, "auth: clearing wrong passwords after a reset failed");
+        });
+      },
       // Signing up again with an email that was never confirmed sends a new
       // code, as the first sign-up did. Without it, someone whose first code
       // never arrived waits for one that never comes. The code goes only to
@@ -445,7 +564,7 @@ export function createAuth({
     },
     onAPIError: { onError: reportAuthError(logger) },
 
-    hooks: { before: guardFor(limits), after: settleHeldFailures(limits) },
+    hooks: { before: guardFor(limits, breached), after: afterAuth(limits, db, mailer) },
 
     plugins: [
       expo(),

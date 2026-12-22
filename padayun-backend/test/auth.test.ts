@@ -3,15 +3,17 @@ import { once } from "node:events";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import { hashPassword as scryptHash } from "better-auth/crypto";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { APP_ORIGIN } from "../src/auth/index.js";
+import { REFUSAL_FLOOR_MS } from "../src/auth/password-hash.js";
 import { createDatabase } from "../src/db/index.js";
 import { CODE_LIMITS, createAccountLimits, delayAfter } from "../src/auth/account-limits.js";
-import { authCodeFailure, authCodeSend, session, topic, user, verification } from "../src/db/schema/index.js";
+import { account, authCodeFailure, authCodeSend, session, topic, user, verification } from "../src/db/schema/index.js";
 import { AUTH_BODY_LIMIT_BYTES } from "../src/middleware/auth-body.js";
 import { captureMailer, offlineAuth, TEST_SECRET, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
 
@@ -27,7 +29,7 @@ const FROM_APP = { "expo-origin": APP_ORIGIN };
 /** What Expo Go sends instead: exp://<this machine>:<Metro port>. */
 const EXPO_GO = "exp://192.168.1.20:8081";
 const EMAIL = "mika@uni.edu";
-const PASSWORD = "biology101";
+const PASSWORD = "biology-notes-101";
 /** A password that isn't the account's, for the refusals. */
 const WRONG_PASSWORD = `x${PASSWORD}`;
 
@@ -149,7 +151,7 @@ describe.skipIf(!url)("auth", () => {
 
     it("answers a sign-up for a taken email like a new one, so it can't reveal who has an account", async () => {
       const first = await signUp();
-      const again = await signUp({ name: "Someone Else", password: "different99" });
+      const again = await signUp({ name: "Someone Else", password: "a different plan 99" });
 
       expect(again.status).toBe(first.status);
       expect(Object.keys(again.body).sort()).toEqual(Object.keys(first.body).sort());
@@ -308,7 +310,7 @@ describe.skipIf(!url)("auth", () => {
       await signedUpAndVerified();
       await requestCode();
 
-      const res = await reset("weakpassword");
+      const res = await reset("weak pass");
 
       expect(res.status).toBe(400);
       expect(res.body.code).toBe("WEAK_PASSWORD");
@@ -343,7 +345,7 @@ describe.skipIf(!url)("auth", () => {
       const res = await phone
         .post("/api/auth/change-password")
         .set(FROM_APP)
-        .send({ currentPassword: PASSWORD, newPassword: "weakpassword" });
+        .send({ currentPassword: PASSWORD, newPassword: "weak pass" });
 
       expect(res.status).toBe(400);
       expect(res.body.code).toBe("WEAK_PASSWORD");
@@ -417,7 +419,7 @@ describe.skipIf(!url)("auth", () => {
   });
 
   describe("hardening", () => {
-    it.each(["/sign-in/email-otp", "/request-password-reset", "/reset-password", "/change-email"])(
+    it.each(["/sign-in/email-otp", "/request-password-reset", "/reset-password", "/change-email", "/verify-password"])(
       "switches off the unused endpoint %s",
       async (path) => {
         const res = await request(app).post(`/api/auth${path}`).set(FROM_APP).send({ email: EMAIL });
@@ -806,6 +808,262 @@ describe.skipIf(!url)("auth", () => {
       await limits.release(second.held);
       const [row] = await database.db.select().from(authCodeFailure);
       expect(row).toMatchObject({ failures: 1, lastFailedAt: first.held.stamp });
+    });
+  });
+
+  describe("password security", () => {
+    const storedHash = async () => {
+      const [row] = await database.db
+        .select({ password: account.password })
+        .from(account)
+        .innerJoin(user, eq(user.id, account.userId))
+        .where(and(eq(user.email, EMAIL), eq(account.providerId, "credential")));
+      return row?.password ?? null;
+    };
+    const changePassword = (client: Client, body: Record<string, unknown>) =>
+      client.post("/api/auth/change-password").set(FROM_APP).send(body);
+
+    it("stores an Argon2id hash, never the password, and never sends the hash back", async () => {
+      const agent = await signedUpAndVerified();
+
+      const hash = await storedHash();
+      expect(hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+      expect(hash).not.toContain(PASSWORD);
+      const signedIn = await signIn();
+      const me = await agent.get("/api/me");
+      for (const res of [signedIn, me]) {
+        expect(JSON.stringify(res.body)).not.toContain("$argon2id$");
+        expect(JSON.stringify(res.body)).not.toContain(PASSWORD);
+      }
+    });
+
+    it("takes a long passphrase with spaces, symbols and accents, however the accent is typed", async () => {
+      const phrase = "café con leche bago ang exam ☕";
+      expect((await signUp({ password: phrase })).status).toBe(200);
+      expect((await verify(request.agent(app), mail.codeFor(EMAIL), phrase)).status).toBe(200);
+      // The same words with the accent typed as e + a combining mark: one password.
+      expect((await signIn(undefined, phrase.replace("é", "e\u0301"))).status).toBe(200);
+      expect((await signIn(undefined, phrase.replace("é", "e"))).status).toBe(401);
+    });
+
+    it.each([
+      ["too short", "eleven char", "WEAK_PASSWORD"],
+      ["common", "Password 1234", "WEAK_PASSWORD"],
+      ["mostly the person's name", "Mika Larsen 2027", "WEAK_PASSWORD"],
+      ["mostly the person's email", "mika@uni.edu 2027", "WEAK_PASSWORD"],
+    ])("refuses a password that's %s at sign-up", async (_why, password, code) => {
+      const res = await signUp({ password });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe(code);
+      expect(await database.db.select().from(user)).toHaveLength(0);
+    });
+
+    it("refuses a password known from breaches, and lets one through when the check can't answer", async () => {
+      const breached = vi.fn(async (password: string) => (password === "known from a breach" ? true : undefined));
+      app = createApp({
+        config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
+        checks: { database: database.ping },
+        auth: testAuth(database.db, mail.mailer, { breached }),
+      });
+
+      const refused = await signUp({ password: "known from a breach" });
+      expect(refused.status).toBe(400);
+      expect(refused.body.code).toBe("BREACHED_PASSWORD");
+      expect(await database.db.select().from(user)).toHaveLength(0);
+
+      // The checker couldn't answer (undefined): an outage elsewhere mustn't stop sign-up.
+      expect((await signUp({ password: "service is down today" })).status).toBe(200);
+      // And it's asked about the new password only, never at login.
+      breached.mockClear();
+      await signIn(undefined, "service is down today");
+      expect(breached).not.toHaveBeenCalled();
+    });
+
+    it("logs in an account still on the old scrypt hash, and upgrades it to Argon2id", async () => {
+      await signedUpAndVerified();
+      const legacy = await scryptHash(PASSWORD);
+      await database.db.update(account).set({ password: legacy }).where(eq(account.providerId, "credential"));
+
+      expect((await signIn(undefined, WRONG_PASSWORD)).status).toBe(401);
+      expect(await storedHash()).toBe(legacy); // a wrong password changes nothing
+      expect((await signIn()).status).toBe(200);
+
+      const upgraded = await storedHash();
+      expect(upgraded).toMatch(/^\$argon2id\$/);
+      expect((await signIn()).status).toBe(200); // and it still opens the account
+    });
+
+    it("takes as long to refuse an unknown email as a wrong password, on an old hash or a new one", async () => {
+      await signedUpAndVerified();
+      const refusedIn = async (email: string) => {
+        const started = performance.now();
+        const res = await request(app).post("/api/auth/sign-in/email").set(FROM_APP).send({ email, password: WRONG_PASSWORD });
+        expect(res.status).toBe(401);
+        return performance.now() - started;
+      };
+
+      expect(await refusedIn("nobody-here@example.test")).toBeGreaterThanOrEqual(REFUSAL_FLOOR_MS - 2);
+      expect(await refusedIn(EMAIL)).toBeGreaterThanOrEqual(REFUSAL_FLOOR_MS - 2);
+      await database.db.update(account).set({ password: await scryptHash(PASSWORD) }).where(eq(account.providerId, "credential"));
+      expect(await refusedIn(EMAIL)).toBeGreaterThanOrEqual(REFUSAL_FLOOR_MS - 2);
+    });
+
+    it("won't change the password to the current one", async () => {
+      const phone = await signedUpAndVerified();
+
+      const res = await changePassword(phone, { currentPassword: PASSWORD, newPassword: PASSWORD });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("SAME_PASSWORD");
+    });
+
+    it("logs every other device out on a change, even when the request didn't ask", async () => {
+      const phone = await signedUpAndVerified();
+      const laptop = request.agent(app);
+      expect((await signIn(laptop)).status).toBe(200);
+
+      const res = await changePassword(phone, { currentPassword: PASSWORD, newPassword: "chemistry lab 202", revokeOtherSessions: false });
+
+      expect(res.status).toBe(200);
+      expect((await laptop.get("/api/me")).status).toBe(401);
+      expect((await phone.get("/api/me")).status).toBe(200);
+    });
+
+    it("emails the owner when the password is changed or reset, without the password", async () => {
+      const phone = await signedUpAndVerified();
+      await changePassword(phone, { currentPassword: PASSWORD, newPassword: "chemistry lab 202" });
+      await vi.waitFor(() => expect(mail.sent.at(-1)?.subject).toBe("Your Padayon password was changed"));
+      expect(mail.sent.at(-1)).toMatchObject({ to: EMAIL, text: expect.stringContaining("from the Account screen") });
+
+      await request(app).post("/api/auth/email-otp/request-password-reset").set(FROM_APP).send({ email: EMAIL });
+      const reset = await request(app)
+        .post("/api/auth/email-otp/reset-password")
+        .set(FROM_APP)
+        .send({ email: EMAIL, otp: mail.codeFor(EMAIL), password: "physics notes 303" });
+      expect(reset.status).toBe(200);
+      await vi.waitFor(() => expect(mail.sent.at(-1)?.text).toContain("reset with a code"));
+
+      for (const email of mail.sent) {
+        for (const password of [PASSWORD, "chemistry lab 202", "physics notes 303"]) expect(email.text).not.toContain(password);
+      }
+    });
+
+    it("won't reset with a used or wrong code, and keeps the old password", async () => {
+      await signedUpAndVerified();
+      await request(app).post("/api/auth/email-otp/request-password-reset").set(FROM_APP).send({ email: EMAIL });
+      const otp = mail.codeFor(EMAIL);
+      const send = (code: string, password: string) =>
+        request(app).post("/api/auth/email-otp/reset-password").set(FROM_APP).send({ email: EMAIL, otp: code, password });
+
+      expect((await send(wrong(otp), "physics notes 303")).status).toBe(400);
+      expect((await send(otp, "physics notes 303")).status).toBe(200);
+      // Used once: the same code can't set a password again.
+      const again = await send(otp, "someone else's pick");
+      expect(again.status).toBe(400);
+      expect((await signIn(undefined, "physics notes 303")).status).toBe(200);
+    });
+
+    // Each refused sign-in takes REFUSAL_FLOOR_MS, and these make a dozen or more.
+    describe("wrong passwords, per account", { timeout: 30_000 }, () => {
+      const { wrongPasswords: RULE } = CODE_LIMITS;
+      let spread: ReturnType<typeof createApp>;
+      let ip = 0;
+      /** A different client address for every request, as a credential-stuffing botnet would use. */
+      const elsewhere = () => ({ ...FROM_APP, "X-Forwarded-For": `203.0.${Math.floor(++ip / 250)}.${ip % 250}` });
+      const logIn = (email: string, password: string) =>
+        request(spread).post("/api/auth/sign-in/email").set(elsewhere()).send({ email, password });
+      const waitSince = (seconds: number) =>
+        database.db.execute(sql`update auth_code_failure set last_failed_at = last_failed_at - make_interval(secs => ${seconds})`);
+
+      beforeEach(() => {
+        spread = createApp({
+          config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 1 },
+          checks: { database: database.ping },
+          auth: testAuth(database.db, mail.mailer),
+        });
+      });
+
+      it(`pauses logging in after ${RULE.free} wrong passwords in a row, from any number of IPs, even with the right one`, async () => {
+        await signedUpAndVerified();
+        for (let n = 0; n < RULE.free; n++) expect((await logIn(EMAIL, WRONG_PASSWORD)).status).toBe(401);
+
+        const paused = await logIn(EMAIL, PASSWORD);
+
+        expect(paused.status).toBe(429);
+        expect(paused.body.code).toBe("TOO_MANY_WRONG_PASSWORDS");
+        expect(paused.body.message).toContain("reset your password by email");
+        expect(Number(paused.headers["retry-after"])).toBeGreaterThan(0);
+        expect(Number(paused.headers["retry-after"])).toBeLessThanOrEqual(delayAfter(RULE.free, "password"));
+      });
+
+      it("answers an email with no account exactly the same way, so the pause can't reveal who has one", async () => {
+        await signedUpAndVerified();
+        const answers = async (email: string) => {
+          const seen: number[] = [];
+          for (let n = 0; n < RULE.free; n++) seen.push((await logIn(email, WRONG_PASSWORD)).status);
+          const paused = await logIn(email, WRONG_PASSWORD);
+          return { seen, status: paused.status, body: paused.body };
+        };
+
+        const real = await answers(EMAIL);
+        const nobody = await answers("nobody@uni.edu");
+
+        expect(nobody).toEqual(real);
+      });
+
+      it(`never pauses for more than ${RULE.maxDelaySeconds / 60} minutes, and a right password ends the streak`, async () => {
+        await signedUpAndVerified();
+        for (let n = 0; n < RULE.free + 20; n++) {
+          await logIn(EMAIL, WRONG_PASSWORD);
+          await waitSince(RULE.maxDelaySeconds); // as if each wait was sat out
+        }
+        expect(delayAfter(RULE.free + 20, "password")).toBe(RULE.maxDelaySeconds);
+
+        expect((await logIn(EMAIL, PASSWORD)).status).toBe(200);
+        expect(await database.db.select().from(authCodeFailure)).toEqual([]);
+      });
+
+      it("ends the pause once the password is reset by email", async () => {
+        await signedUpAndVerified();
+        for (let n = 0; n < RULE.free; n++) await logIn(EMAIL, WRONG_PASSWORD);
+        expect((await logIn(EMAIL, PASSWORD)).status).toBe(429);
+
+        await request(spread).post("/api/auth/email-otp/request-password-reset").set(elsewhere()).send({ email: EMAIL });
+        const reset = await request(spread)
+          .post("/api/auth/email-otp/reset-password")
+          .set(elsewhere())
+          .send({ email: EMAIL, otp: mail.codeFor(EMAIL), password: "physics notes 303" });
+        expect(reset.status).toBe(200);
+
+        expect((await logIn(EMAIL, "physics notes 303")).status).toBe(200);
+      });
+
+      it("counts a wrong current password on change-password against the same streak", async () => {
+        await signedUpAndVerified();
+        const phone = request.agent(spread);
+        expect((await phone.post("/api/auth/sign-in/email").set(elsewhere()).send({ email: EMAIL, password: PASSWORD })).status).toBe(200);
+        const change = (currentPassword: string) =>
+          phone.post("/api/auth/change-password").set(elsewhere()).send({ currentPassword, newPassword: "chemistry lab 202" });
+        for (let n = 0; n < RULE.free; n++) expect((await change(WRONG_PASSWORD)).status).toBe(400);
+
+        const paused = await change(PASSWORD);
+
+        expect(paused.status).toBe(429);
+        expect(paused.body.code).toBe("TOO_MANY_WRONG_PASSWORDS");
+      });
+    });
+
+    it("needs a session to change the password: nobody else's can be changed", async () => {
+      await signedUpAndVerified();
+
+      const res = await request(app)
+        .post("/api/auth/change-password")
+        .set(FROM_APP)
+        .send({ currentPassword: PASSWORD, newPassword: "chemistry lab 202" });
+
+      expect(res.status).toBe(401);
+      expect((await signIn()).status).toBe(200);
     });
   });
 });

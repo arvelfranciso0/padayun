@@ -15,11 +15,18 @@ describe("parseEnv", () => {
       TRUST_PROXY: 0,
       S3_REGION: "us-east-1",
       S3_FORCE_PATH_STYLE: false,
+      PWNED_PASSWORDS_CHECK: "on",
       ANALYSIS_MODEL: "claude-opus-5-5",
       ANALYSIS_EFFORT: "medium",
       ANALYSIS_USER_DAILY_BUDGET_USD: 2,
       ANALYSIS_DAILY_BUDGET_USD: 25,
     });
+  });
+
+  it("checks new passwords against breaches unless told not to, and takes nothing but on or off", () => {
+    expect(parseEnv({}).PWNED_PASSWORDS_CHECK).toBe("on");
+    expect(parseEnv({ PWNED_PASSWORDS_CHECK: "off" }).PWNED_PASSWORDS_CHECK).toBe("off");
+    expect(() => parseEnv({ PWNED_PASSWORDS_CHECK: "no" })).toThrow(/PWNED_PASSWORDS_CHECK/);
   });
 
   it("treats a blank Claude key as no key, so compose can keep it from the API", () => {

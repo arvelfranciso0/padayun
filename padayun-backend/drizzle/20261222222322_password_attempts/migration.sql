@@ -1,0 +1,1 @@
+ALTER TYPE "auth_code_kind" ADD VALUE 'password';

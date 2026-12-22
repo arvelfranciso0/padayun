@@ -27,10 +27,23 @@ import { authCodeFailure, type authCodeKind, authCodeSend } from "../db/schema/i
  *
  * A refused guess or send isn't counted, so hammering at a paused address
  * doesn't make the pause longer.
+ *
+ * Wrong passwords (kind "password": logging in, changing the password,
+ * deleting the account) use the same streak, with more room for typos and
+ * a lower cap: a password has far more guesses to get through than a code,
+ * and being kept out of your own account is worse than waiting for a code.
+ * Past 10 in a row the waits double from a minute up to 15 minutes, so an
+ * attacker spreading guesses over many IPs gets about a hundred a day,
+ * against a 12-character password that isn't on any breach list, while the
+ * owner is never paused for more than 15 minutes after the attacker stops.
+ * A right password clears the streak, and so does resetting it by email.
  */
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+/** A streak rule: how many wrong in a row are free, then how the wait grows, and when the streak is forgotten. */
+export type StreakRule = { free: number; firstDelaySeconds: number; maxDelaySeconds: number; forgetAfterSeconds: number };
 
 export const CODE_LIMITS = {
   /** Codes emailed to one address, per kind. */
@@ -44,9 +57,13 @@ export const CODE_LIMITS = {
     /** A streak is forgotten this long after its latest wrong code. */
     forgetAfterSeconds: DAY,
   },
-} as const;
+  wrongPasswords: { free: 10, firstDelaySeconds: MINUTE, maxDelaySeconds: 15 * MINUTE, forgetAfterSeconds: DAY },
+} as const satisfies { wrongCodes: StreakRule; wrongPasswords: StreakRule; sends: object };
 
 export type CodeKind = (typeof authCodeKind.enumValues)[number];
+
+/** The streak rule for a kind of attempt. */
+export const streakRule = (kind: CodeKind): StreakRule => (kind === "password" ? CODE_LIMITS.wrongPasswords : CODE_LIMITS.wrongCodes);
 
 /** One counted attempt, so it can be given back (or, for a right code, cleared). */
 export type Held = { limit: "send" | "failure"; kind: CodeKind; emailKey: string; stamp: Date };
@@ -60,12 +77,12 @@ export const normaliseEmail = (email: string) => email.trim().toLowerCase();
 const MAX_DOUBLINGS = 12;
 
 /**
- * Seconds a guess must wait after `failures` wrong codes in a row. The same
+ * Seconds a guess must wait after `failures` wrong ones in a row. The same
  * rule as `waitAfter` below, which is what's enforced; this is for messages
  * and tests.
  */
-export function delayAfter(failures: number): number {
-  const { free, firstDelaySeconds, maxDelaySeconds } = CODE_LIMITS.wrongCodes;
+export function delayAfter(failures: number, kind: CodeKind = "verification"): number {
+  const { free, firstDelaySeconds, maxDelaySeconds } = streakRule(kind);
   if (failures < free) return 0;
   return Math.min(maxDelaySeconds, firstDelaySeconds * 2 ** Math.min(failures - free, MAX_DOUBLINGS));
 }
@@ -73,10 +90,9 @@ export function delayAfter(failures: number): number {
 /** A constant of ours, inlined so Postgres knows its type. Never user input. */
 const num = (n: number) => sql.raw(String(n));
 
-const { free, firstDelaySeconds, maxDelaySeconds, forgetAfterSeconds } = CODE_LIMITS.wrongCodes;
 /** `delayAfter` in SQL, for a row's failure count. Only meaningful once `failures >= free`. */
-const waitAfter = (failures: SQL) =>
-  sql`least(${num(maxDelaySeconds)}, ${num(firstDelaySeconds)} * power(2, least(${failures} - ${num(free)}, ${num(MAX_DOUBLINGS)})))`;
+const waitAfter = (failures: SQL, rule: StreakRule) =>
+  sql`least(${num(rule.maxDelaySeconds)}, ${num(rule.firstDelaySeconds)} * power(2, least(${failures} - ${num(rule.free)}, ${num(MAX_DOUBLINGS)})))`;
 
 export function createAccountLimits(db: Database, secret: string) {
   const keyFor = (email: string) =>
@@ -132,9 +148,11 @@ export function createAccountLimits(db: Database, secret: string) {
      */
     async takeFailure(kind: CodeKind, email: string): Promise<TakeResult> {
       const t = authCodeFailure;
+      const rule = streakRule(kind);
+      const { free, firstDelaySeconds, forgetAfterSeconds } = rule;
       const emailKey = keyFor(email);
       const forgotten = sql`${t.lastFailedAt} <= now() - make_interval(secs => ${num(forgetAfterSeconds)})`;
-      const due = sql`${t.lastFailedAt} + make_interval(secs => ${waitAfter(sql`${t.failures}`)})`;
+      const due = sql`${t.lastFailedAt} + make_interval(secs => ${waitAfter(sql`${t.failures}`, rule)})`;
 
       const [counted] = await db
         .insert(t)
@@ -194,6 +212,11 @@ export function createAccountLimits(db: Database, secret: string) {
       await db
         .delete(authCodeFailure)
         .where(and(eq(authCodeFailure.emailKey, held.emailKey), eq(authCodeFailure.kind, held.kind)));
+    },
+
+    /** Ends an address's streak of one kind: a password reset ends a streak of wrong passwords. */
+    async clearStreak(kind: CodeKind, email: string): Promise<void> {
+      await db.delete(authCodeFailure).where(and(eq(authCodeFailure.emailKey, keyFor(email)), eq(authCodeFailure.kind, kind)));
     },
   };
 }

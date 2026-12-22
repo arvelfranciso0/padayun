@@ -3,16 +3,20 @@ import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, View } from 'react-native';
 
 import { Header, PageScreen, PrimaryButton, Txt } from '@/components/pad';
-import { AuthField, AuthIntro, Check, PASSWORD_RULES } from '@/components/pad/auth-screen';
+import { AuthField, AuthIntro, PasswordChecks } from '@/components/pad/auth-screen';
 import { CODE_LENGTH, CodeInput, useResendTimer, type CodeInputHandle } from '@/components/pad/code-input';
 import { useAfterSignIn } from '@/hooks/use-after-sign-in';
 import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
+import { passwordIssue } from '@/lib/password-policy';
 import { dropHeldPassword, heldPasswordFor } from '@/lib/held-password';
 import { goBack } from '@/lib/navigation';
 
 /** Codes that mean this one is spent: clear it, and point at "Send a new code". */
+/** The server's refusals of the password itself: the person needs to type a new one. */
+const NEW_PASSWORD_REFUSED = new Set(['WEAK_PASSWORD', 'BREACHED_PASSWORD']);
+
 const SPENT = new Set(['OTP_EXPIRED', 'TOO_MANY_ATTEMPTS']);
 
 /**
@@ -30,7 +34,12 @@ export default function Verify() {
   const inputRef = useRef<CodeInputHandle>(null);
   const goIn = useAfterSignIn();
 
-  const [held] = useState(() => heldPasswordFor(email));
+  // A password held from sign-up or login, unless it doesn't meet today's rules
+  // (an account made before they changed): then this screen asks for a new one.
+  const [held, setHeld] = useState(() => {
+    const password = heldPasswordFor(email);
+    return password && !passwordIssue(password, { email }) ? password : undefined;
+  });
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [resent, setResent] = useState(false);
@@ -39,7 +48,7 @@ export default function Verify() {
   const timer = useResendTimer();
 
   const needsPassword = !held;
-  const passwordOk = !needsPassword || PASSWORD_RULES.every((r) => r.test(password));
+  const passwordOk = !needsPassword || !passwordIssue(password, { email });
   const complete = code.length === CODE_LENGTH && passwordOk && !!email;
 
   const typeCode = (next: string) => {
@@ -60,6 +69,11 @@ export default function Verify() {
       setBusy(false);
       setFailure(authMessage(error));
       if (error.code && SPENT.has(error.code)) setCode('');
+      // The server refused the password held from the last screen (known from a breach): ask for another here.
+      if (held && error.code && NEW_PASSWORD_REFUSED.has(error.code)) {
+        dropHeldPassword();
+        setHeld(undefined);
+      }
       return;
     }
     dropHeldPassword();
@@ -131,9 +145,7 @@ export default function Verify() {
               Confirming your email sets this as the account’s password.
             </Txt>
             <View style={{ gap: 6, paddingHorizontal: 6 }}>
-              {PASSWORD_RULES.map((rule) => (
-                <Check key={rule.id} ok={rule.test(password)} label={rule.label} />
-              ))}
+              <PasswordChecks value={password} context={{ email }} />
             </View>
           </View>
         ) : null}

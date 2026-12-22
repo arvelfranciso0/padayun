@@ -5,6 +5,7 @@ import { CreateBucketCommand, DeleteBucketCommand, S3Client } from "@aws-sdk/cli
 import request from "supertest";
 
 import type { createApp } from "../src/app.js";
+import { type BreachCheck, noBreachCheck } from "../src/auth/breached.js";
 import { APP_ORIGIN, createAuth } from "../src/auth/index.js";
 import type { Database } from "../src/db/index.js";
 import { createDatabase } from "../src/db/index.js";
@@ -42,13 +43,18 @@ export function captureMailer() {
 export function testAuth(
   db: Database,
   mailer: Mailer,
-  { trustExpoGo = false, storage }: { trustExpoGo?: boolean; storage?: Storage } = {},
+  {
+    trustExpoGo = false,
+    storage,
+    breached = noBreachCheck,
+  }: { trustExpoGo?: boolean; storage?: Storage; breached?: BreachCheck } = {},
 ) {
   return createAuth({
     db,
     settings: { secret: TEST_SECRET, baseURL: TEST_BASE_URL, webOrigins: [WEB_ORIGIN], trustExpoGo },
     mailer,
     ...(storage && { storage }),
+    breached,
   });
 }
 
@@ -171,7 +177,7 @@ export function offlineAuth() {
 export const FROM_APP = { "expo-origin": APP_ORIGIN };
 
 /** A password that passes the strength rules, for accounts made by signedIn(). */
-export const TEST_PASSWORD = ["topics", "2027"].join("-");
+export const TEST_PASSWORD = ["topics", "deadline", "2027"].join("-");
 
 /**
  * A client signed in as a new, verified account, the way the app gets there:

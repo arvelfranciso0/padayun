@@ -42,3 +42,25 @@ export function codeEmail(to: string, code: string, purpose: CodePurpose): Email
     ].join("\n"),
   };
 }
+
+/**
+ * After a password changes, by the Account screen or by a reset code. Says
+ * what happened and what to do if it wasn't them; never the password.
+ */
+export function passwordChangedEmail(to: string, how: "changed" | "reset"): Email {
+  return {
+    to,
+    subject: "Your Padayon password was changed",
+    text: [
+      how === "reset"
+        ? "Your Padayon password was just reset with a code sent to this email."
+        : "Your Padayon password was just changed from the Account screen.",
+      "Every other device signed in to your account has been logged out.",
+      "",
+      "If this was you, there’s nothing more to do.",
+      "If it wasn’t, reset your password now from the login screen (Forgot password), using this email. That logs everyone else out again.",
+      "",
+      "Padayon lang.",
+    ].join("\n"),
+  };
+}

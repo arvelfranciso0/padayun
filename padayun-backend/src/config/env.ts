@@ -70,6 +70,14 @@ const EnvSchema = z.object({
    * with `openssl rand -base64 32`. Changing it signs everyone out. Required to
    * start the server; unit tests pass their own.
    */
+  /**
+   * Refuse passwords known from breaches, checked against Have I Been
+   * Pwned's Pwned Passwords by k-anonymity (src/auth/breached.ts): only 5
+   * characters of the password's SHA-1 leave the server. "off" skips it,
+   * for a server with no outbound internet. When the service can't be
+   * reached the password is allowed, so an outage never blocks sign-up.
+   */
+  PWNED_PASSWORDS_CHECK: z.enum(["on", "off"]).default("on"),
   BETTER_AUTH_SECRET: z
     .string()
     .min(32, { message: "BETTER_AUTH_SECRET must be at least 32 characters (openssl rand -base64 32)" })
