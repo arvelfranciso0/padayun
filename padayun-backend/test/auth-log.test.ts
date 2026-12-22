@@ -1,14 +1,22 @@
 import { Writable } from "node:stream";
+import { inspect } from "node:util";
 
 import { APIError } from "better-auth/api";
+import { sql } from "drizzle-orm";
 import { DrizzleQueryError } from "drizzle-orm/errors";
 import { pino } from "pino";
-import { describe, expect, it } from "vitest";
+import request from "supertest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { createApp } from "../src/app.js";
 import { authLog, reportAuthError } from "../src/auth/log.js";
+import { createDatabase } from "../src/db/index.js";
+import { logger } from "../src/lib/logger.js";
+import { captureMailer, FROM_APP, TEST_PASSWORD, testAuth, testDatabaseUrl, WEB_ORIGIN } from "./support.js";
 
 const SQL = 'select * from "user" where "email" = $1';
 const EMAIL = "mika@uni.edu";
+const LOOKED_UP = "leak-check@uni.edu";
 
 function failedQuery() {
   return new DrizzleQueryError(SQL, [EMAIL], new Error(`column "x" does not exist for ${EMAIL}`));
@@ -73,5 +81,54 @@ describe("Better Auth's API errors", () => {
     reportAuthError(log)(new APIError("INTERNAL_SERVER_ERROR", { message: "Failed to create user" }));
 
     expect(written()).toContain("Failed to create user");
+  });
+});
+
+describe.skipIf(!testDatabaseUrl)("a query that fails inside an auth request", () => {
+  let database: ReturnType<typeof createDatabase>;
+
+  beforeAll(() => {
+    database = createDatabase(testDatabaseUrl!);
+  });
+
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    await database?.close();
+  });
+
+  it("leaves the email it was looking up out of every log", async () => {
+    const app = createApp({
+      config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
+      checks: { database: database.ping },
+      auth: testAuth(database.db, captureMailer().mailer),
+    });
+    const printed: string[] = [];
+    const keep = (...args: unknown[]) => {
+      printed.push(args.map((a) => (typeof a === "string" ? a : inspect(a, { depth: 10 }))).join(" "));
+    };
+    vi.spyOn(console, "error").mockImplementation(keep);
+    vi.spyOn(console, "warn").mockImplementation(keep);
+    vi.spyOn(console, "log").mockImplementation(keep);
+    for (const level of ["error", "warn", "info"] as const) {
+      vi.spyOn(logger, level).mockImplementation(((...args: unknown[]) => keep(...args)) as never);
+    }
+
+    // Break the lookup Better Auth makes on sign-in, for this one request.
+    await database.db.execute(sql`alter table "user" rename column email to email_gone`);
+    let status: number;
+    try {
+      const res = await request(app)
+        .post("/api/auth/sign-in/email")
+        .set(FROM_APP)
+        .send({ email: LOOKED_UP, password: `x${TEST_PASSWORD}` });
+      status = res.status;
+    } finally {
+      await database.db.execute(sql`alter table "user" rename column email_gone to email`);
+    }
+
+    expect(status).toBe(500);
+    const all = printed.join("\n");
+    expect(all).toContain("auth: request failed");
+    expect(all).not.toContain(LOOKED_UP);
   });
 });
