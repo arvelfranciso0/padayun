@@ -61,7 +61,7 @@ describe.skipIf(!url)("auth", () => {
 
   /**
    * Enter a code on the verify screen. The app sends the password the person
-   * just typed along with it (see claimOnVerify in src/auth).
+   * just typed along with it (see claimPasswordOnVerify in src/auth).
    */
   const verify = (client: Client, otp: string, password = PASSWORD) =>
     client.post("/api/auth/email-otp/verify-email").set(FROM_APP).send({ email: EMAIL, otp, password });
