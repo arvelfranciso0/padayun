@@ -354,8 +354,8 @@ export function StepKey({
   size = 40,
   label,
 }: {
-  icon: 'plus' | 'minus';
-  /** Screen-reader label; defaults to the minutes wording the stepper uses. */
+  icon: 'plus' | 'minus' | 'back' | 'forward';
+  /** Screen-reader label; defaults to the minutes wording the stepper uses. Required for back and forward. */
   label?: string;
   onPress: () => void;
   disabled: boolean;
@@ -454,12 +454,15 @@ export function EmptyState({
   body,
   cta,
   onPress,
+  disabled,
 }: {
   kicker: string;
   head: string;
   body: string;
   cta: string;
   onPress?: () => void;
+  /** When the next step isn't available yet; the label says why. */
+  disabled?: boolean;
 }) {
   const p = usePalette();
 
@@ -473,7 +476,7 @@ export function EmptyState({
       <Txt size={15.5} lh={23} color={p.dim} style={{ textAlign: 'center', maxWidth: 300 }}>
         {body}
       </Txt>
-      <PrimaryButton label={cta} onPress={onPress} style={{ alignSelf: 'stretch' }} />
+      <PrimaryButton label={cta} onPress={onPress} disabled={disabled} style={{ alignSelf: 'stretch' }} />
     </View>
   );
 }

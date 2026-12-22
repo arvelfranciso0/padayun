@@ -13,7 +13,8 @@ import {
   Txt,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { EMPTY_STATES, FILES, SOURCES, topicById, type MaterialState } from '@/data/fixtures';
+import { EMPTY_STATES, FILES, SOURCES, type MaterialState } from '@/data/fixtures';
+import { useTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { goBack } from '@/lib/navigation';
 
@@ -29,14 +30,16 @@ const STATE_META: Record<MaterialState, { tag: string; pct: number }> = {
 export default function Materials() {
   const p = usePalette();
   const { id, empty } = useLocalSearchParams<{ id: string; empty?: string }>();
-  const topic = topicById(id);
-  const zero = empty === '1';
+  const title = useTopic(id).data?.name ?? '';
+  // Uploads arrive in milestone 5, so every topic is at its zero state for
+  // now. `?empty=0` still shows the design's sample list, as its reference.
+  const zero = empty !== '0';
 
   const stateColor = (st: MaterialState) =>
     st === 'failed' ? p.flare : st === 'ready' || st === 'mapping' ? p.ink : p.dim;
 
   const header = (
-    <Header title="Add materials" subtitle={topic.title} onBack={() => goBack({ pathname: '/topic/[id]', params: { id: topic.id } })} />
+    <Header title="Add materials" subtitle={title} onBack={() => goBack({ pathname: '/topic/[id]', params: { id } })} />
   );
 
   if (zero) {
@@ -44,8 +47,10 @@ export default function Materials() {
       <PageScreen header={header} scroll={false} contentStyle={{ justifyContent: 'center' }}>
         <EmptyState
           {...EMPTY_STATES.materials}
-          kicker={topic.title}
-          onPress={() => router.setParams({ empty: '0' })}
+          kicker={title}
+          body="Upload a handout, slides, or a photo of your notes. Uploading opens in the next update; your topic and its deadline are saved."
+          cta="Uploads open soon"
+          disabled
         />
       </PageScreen>
     );
@@ -57,7 +62,7 @@ export default function Materials() {
       footer={
         <PrimaryButton
           label="Analyse 4 files"
-          onPress={() => router.push({ pathname: '/topic/[id]/analysis', params: { id: topic.id } })}
+          onPress={() => router.push({ pathname: '/topic/[id]/analysis', params: { id } })}
         />
       }>
       <View style={{ gap: 12 }}>

@@ -3,10 +3,14 @@ import { useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import {
+  Header,
   HeroScreen,
   Icon,
   IconButton,
   InkPanel,
+  LoadError,
+  Loading,
+  PageScreen,
   PanelGlow,
   PrimaryButton,
   RunwayBar,
@@ -17,23 +21,45 @@ import {
   type RunwayDay,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import {
-  CONCEPT_LIST,
-  SECTIONS,
-  SESSIONS_CALM,
-  WEAK_AREAS,
-  topicById,
-  type ConceptState,
-  type Topic,
-} from '@/data/fixtures';
+import { CONCEPT_LIST, SECTIONS, SESSIONS_CALM, WEAK_AREAS, type ConceptState } from '@/data/fixtures';
 import { COVERS, artForSection } from '@/data/images';
+import { type TopicView, useTopic, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
+import { ApiError, errorMessage } from '@/lib/api';
 import { goBack } from '@/lib/navigation';
 
 export default function TopicDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const topic = topicById(id);
-  const hasPlan = topic.id === 'bio101';
+  const query = useTopic(id);
+
+  if (!query.data) {
+    return (
+      <PageScreen header={<Header title="Topic" onBack={() => goBack('/')} />}>
+        {query.isError ? (
+          <LoadError
+            message={errorMessage(query.error)}
+            onRetry={() => query.refetch()}
+            action={isNotFound(query.error) ? { label: 'See your topics', onPress: () => router.replace('/topics') } : undefined}
+          />
+        ) : (
+          <Loading label="Loading the topic" />
+        )}
+      </PageScreen>
+    );
+  }
+
+  return <TopicScreen topic={viewTopic(query.data)} />;
+}
+
+/** Gone, or never this user's: the API answers both with 404, and retrying can't change it. */
+function isNotFound(error: unknown) {
+  return error instanceof ApiError && error.status === 404;
+}
+
+function TopicScreen({ topic }: { topic: TopicView }) {
+  // The planned body is still the design's sample (fixtures) until the
+  // scheduler builds real plans (milestone 7); no real topic reaches it yet.
+  const hasPlan = topic.stage === 'planned';
 
   const footer = hasPlan ? (
     <PrimaryButton
@@ -45,12 +71,7 @@ export default function TopicDetail() {
   ) : (
     <PrimaryButton
       label={topic.stage === 'analysing' ? 'See what is being read' : 'Add materials'}
-      onPress={() =>
-        router.push({
-          pathname: '/topic/[id]/materials',
-          params: topic.stage === 'analysing' ? { id: topic.id } : { id: topic.id, empty: '1' },
-        })
-      }
+      onPress={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
     />
   );
 
@@ -64,15 +85,15 @@ export default function TopicDetail() {
       }
       footer={footer}>
       <TopicIntro topic={topic} />
-      {hasPlan ? <PlannedBody /> : <StageNote topic={topic} />}
+      {hasPlan ? <PlannedBody id={topic.id} /> : <StageNote topic={topic} />}
     </HeroScreen>
   );
 }
 
-function TopicIntro({ topic }: { topic: Topic }) {
+function TopicIntro({ topic }: { topic: TopicView }) {
   const p = usePalette();
   const [more, setMore] = useState(false);
-  const urgent = topic.days <= 14;
+  const urgent = topic.urgent;
 
   return (
     <View style={{ paddingHorizontal: 22, gap: 12 }}>
@@ -95,7 +116,7 @@ function TopicIntro({ topic }: { topic: Topic }) {
           }}>
           <Icon name="clock" size={14} color={urgent ? p.flare : p.dim} />
           <Txt role="mono" size={11.5} color={urgent ? p.flare : p.text}>
-            {`${topic.days} days`}
+            {topic.daysLabel}
           </Txt>
         </View>
       </View>
@@ -106,7 +127,7 @@ function TopicIntro({ topic }: { topic: Topic }) {
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p.ink }} />
           </View>
           <Txt role="bodyMedium" size={14} numberOfLines={1}>
-            {`${topic.course} · ${topic.kind}`}
+            {`${topic.kindLabel} · ${topic.minutesPerNight} min a night`}
           </Txt>
         </View>
         <Txt role="mono" size={11.5} color={urgent ? p.flare : p.dim}>
@@ -129,7 +150,7 @@ function TopicIntro({ topic }: { topic: Topic }) {
 }
 
 /** Everything a topic with a built plan shows: runway, tonight, weak areas, sections. */
-function PlannedBody() {
+function PlannedBody({ id }: { id: string }) {
   const p = usePalette();
 
   const conceptState = new Map(CONCEPT_LIST);
@@ -166,7 +187,7 @@ function PlannedBody() {
       </InkPanel>
 
       <View style={{ gap: 14 }}>
-        <SectionHead title="Up next" link="See plan" onLink={() => router.push({ pathname: '/topic/[id]/plan', params: { id: 'bio101' } })} />
+        <SectionHead title="Up next" link="See plan" onLink={() => router.push({ pathname: '/topic/[id]/plan', params: { id } })} />
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -216,7 +237,7 @@ function PlannedBody() {
         <SectionHead
           title="Sections"
           link="Materials"
-          onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id: 'bio101' } })}
+          onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id } })}
         />
         <View style={{ paddingHorizontal: 20, gap: 8 }}>
           {SECTIONS.map(([name, concepts, est]) => {
@@ -259,7 +280,7 @@ function PlannedBody() {
 }
 
 /** A topic without a plan says where it is, plainly, instead of showing an empty schedule. */
-function StageNote({ topic }: { topic: Topic }) {
+function StageNote({ topic }: { topic: TopicView }) {
   const p = usePalette();
 
   const copy =
@@ -272,7 +293,7 @@ function StageNote({ topic }: { topic: Topic }) {
       : topic.stage === 'no-materials'
         ? {
             title: 'No materials on this topic',
-            body: 'Upload a handout, slides, or a photo of your notes. Without material the plan can only use section titles.',
+            body: 'Upload a handout, slides, or a photo of your notes. The plan is built from them, so it starts once your first file is in.',
             icon: 'book' as const,
           }
         : {
