@@ -92,9 +92,9 @@ services:
   # ones. Pre-signed URLs go to the app, so they keep a host it can reach:
   # S3_PUBLIC_ENDPOINT (localhost, or this machine's LAN address for a phone).
   # The API always listens on 3000 in its container; PORT in .env is for
-  # `npm run dev` on the host. NODE_ENV is set here too: this stack runs the
-  # dev server, and Better Auth trusts Expo Go (exp://) only when NODE_ENV is
-  # exactly "development". After changing package.json, recreate with
+  # `npm run dev` on the host. NODE_ENV comes from .env, falling back to
+  # development when it isn't set there: Better Auth trusts Expo Go (exp://)
+  # only when NODE_ENV is exactly "development", and unset is not enough. After changing package.json, recreate with
   # `docker compose up --build -V` so node_modules isn't the old volume.
   api:
     build: .
@@ -102,7 +102,7 @@ services:
       - "3000:3000"
     env_file: .env
     environment:
-      NODE_ENV: development
+      NODE_ENV: ${NODE_ENV:-development}
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379
@@ -128,7 +128,7 @@ services:
     build: .
     env_file: .env
     environment:
-      NODE_ENV: development
+      NODE_ENV: ${NODE_ENV:-development}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT: http://s3:9000
