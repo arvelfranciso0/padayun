@@ -1,54 +1,54 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 
 import {
   Avatar,
+  Card,
   CoverCard,
   EmptyState,
   GlassPill,
   Icon,
+  LoadError,
+  Loading,
   Meter,
   PageScreen,
   PillTabs,
   SearchBar,
   SectionHead,
-  SessionCard,
   Txt,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { EMPTY_STATES, SESSIONS_CALM, SESSIONS_OVERDUE, TOPICS, type Topic } from '@/data/fixtures';
+import { EMPTY_STATES } from '@/data/fixtures';
 import { COVERS } from '@/data/images';
 import { useProfile } from '@/data/profile';
+import { KIND_LABEL, TOPIC_KINDS, type TopicView, useTopics, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
+import { errorMessage } from '@/lib/api';
+import { longDay, today } from '@/lib/calendar-date';
 
-const FILTERS = ['All', 'Exam', 'Discussion', 'Certification', 'Presentation', 'Assignment', 'Personal'] as const;
+const FILTERS = ['All', ...TOPIC_KINDS.map((k) => KIND_LABEL[k])] as const;
 type Filter = (typeof FILTERS)[number];
 
 /**
- * Home and Home·overdue are one screen. Overdue is what the data looks like
- * after a missed night, not a separate destination — reach it with `/?overdue=1`.
- * The zero state (`/?empty=1`) is not a route either.
+ * Home: calm, overdue and empty are one screen, all from data. With no topics
+ * it is the zero state. Overdue arrives with missed nights (milestone 9).
  */
 export default function Home() {
   const p = usePalette();
   const profile = useProfile();
   const { width } = useWindowDimensions();
-  const { overdue: overdueParam, empty } = useLocalSearchParams<{ overdue?: string; empty?: string }>();
-  const overdue = overdueParam === '1';
   const [filter, setFilter] = useState<Filter>('All');
+  const topicsQuery = useTopics();
 
-  const topics = useMemo(
-    () => (filter === 'All' ? TOPICS : TOPICS.filter((t) => t.kind === filter)),
-    [filter],
-  );
-  const sessions = overdue ? SESSIONS_OVERDUE : SESSIONS_CALM;
+  const now = today();
+  const all = useMemo(() => (topicsQuery.data ?? []).map((t) => viewTopic(t, now)), [topicsQuery.data, now]);
+  const shown = filter === 'All' ? all : all.filter((t) => t.kindLabel === filter);
+  // The API sends soonest first; the first still ahead is what tonight works toward.
+  const soonest = all.find((t) => t.days >= 0);
   const cardWidth = width - 64;
 
-  const openSession = (n: number) =>
-    router.push({ pathname: '/session/[id]', params: { id: String(n) } });
-
-  if (empty === '1') {
+  if (topicsQuery.isSuccess && all.length === 0) {
     return (
       <PageScreen tabInset scroll={false} contentStyle={{ justifyContent: 'center' }}>
         <EmptyState {...EMPTY_STATES.topics} onPress={() => router.push('/create')} />
@@ -70,8 +70,8 @@ export default function Home() {
           <Txt role="display" size={27} tracking={-0.9}>
             {`Hello, ${profile.preferredName}`}
           </Txt>
-          <Txt size={13.5} color={overdue ? p.flare : p.dim}>
-            {overdue ? 'Monday was skipped. Tonight carries it.' : 'Tuesday 26 August · 40 minutes tonight'}
+          <Txt size={13.5} color={p.dim}>
+            {soonest ? `${longDay(now)} · ${soonest.daysLabel} to ${soonest.title}` : longDay(now)}
           </Txt>
         </View>
         <Pressable onPress={() => router.push('/account')} accessibilityLabel="Account">
@@ -81,83 +81,77 @@ export default function Home() {
 
       <SearchBar placeholder="Search topics and concepts" onPress={() => router.push('/topics')} />
 
-      {overdue ? <OverdueBanner /> : null}
-
       <View style={{ gap: 14 }}>
         <SectionHead title="Your deadlines" link="See all" onLink={() => router.push('/topics')} />
-        <PillTabs items={FILTERS} value={filter} onChange={setFilter} />
 
-        {topics.length ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            decelerationRate="fast"
-            snapToInterval={cardWidth + 12}
-            snapToAlignment="start"
-            contentContainerStyle={{ paddingHorizontal: 20, gap: 12, paddingTop: 4, paddingBottom: 8 }}>
-            {topics.map((t) => (
-              <View key={t.id} style={{ width: cardWidth }}>
-                <TopicCover topic={t} overdue={overdue && t.id === 'bio101'} />
-              </View>
-            ))}
-          </ScrollView>
+        {topicsQuery.isPending ? (
+          <Loading label="Loading your topics" />
+        ) : topicsQuery.isError ? (
+          <LoadError message={errorMessage(topicsQuery.error)} onRetry={() => topicsQuery.refetch()} />
         ) : (
-          <Pressable
-            onPress={() => router.push('/create')}
-            style={{
-              marginHorizontal: 20,
-              height: 160,
-              borderRadius: Radius.xxl,
-              borderWidth: 1,
-              borderStyle: 'dashed',
-              borderColor: p.line,
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-            }}>
-            <Icon name="plus" color={p.ink} />
-            <Txt size={14} color={p.dim}>
-              {`No ${filter.toLowerCase()} yet. Add one.`}
-            </Txt>
-          </Pressable>
+          <>
+            <PillTabs items={FILTERS} value={filter} onChange={setFilter} />
+            {shown.length ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                decelerationRate="fast"
+                snapToInterval={cardWidth + 12}
+                snapToAlignment="start"
+                contentContainerStyle={{ paddingHorizontal: 20, gap: 12, paddingTop: 4, paddingBottom: 8 }}>
+                {shown.map((t) => (
+                  <View key={t.id} style={{ width: cardWidth }}>
+                    <TopicCover topic={t} />
+                  </View>
+                ))}
+              </ScrollView>
+            ) : (
+              <Pressable
+                onPress={() => router.push('/create')}
+                style={{
+                  marginHorizontal: 20,
+                  height: 160,
+                  borderRadius: Radius.xxl,
+                  borderWidth: 1,
+                  borderStyle: 'dashed',
+                  borderColor: p.line,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}>
+                <Icon name="plus" color={p.ink} />
+                <Txt size={14} color={p.dim}>
+                  {`No ${filter.toLowerCase()} yet. Add one.`}
+                </Txt>
+              </Pressable>
+            )}
+          </>
         )}
       </View>
 
-      <View style={{ gap: 14 }}>
-        <SectionHead
-          title="Tonight"
-          meta={overdue ? '65 min · carried' : '40 min · 3 sessions'}
-          metaColor={overdue ? p.flare : undefined}
-        />
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 12, paddingHorizontal: 20, paddingBottom: 8 }}>
-          {sessions.map((s) => (
-            <SessionCard key={s.n} session={s} onPress={() => openSession(s.n)} />
-          ))}
-        </ScrollView>
-      </View>
+      {soonest ? (
+        <View style={{ gap: 14 }}>
+          <SectionHead title="Tonight" />
+          <NoPlanYet topic={soonest} />
+        </View>
+      ) : null}
     </PageScreen>
   );
 }
 
-function TopicCover({ topic, overdue }: { topic: Topic; overdue: boolean }) {
-  // Coral is for the deadline, so the countdown only turns coral when it is close.
-  const urgent = topic.days <= 14;
-
+function TopicCover({ topic }: { topic: TopicView }) {
   return (
     <CoverCard
       source={COVERS[topic.cover]}
-      kicker={`${topic.course} · ${topic.kind}`}
+      kicker={`${topic.kindLabel} · ${topic.minutesPerNight} min a night`}
       title={topic.title}
       cta={topic.stage === 'planned' ? 'See plan' : topic.stage === 'analysing' ? 'See progress' : 'Add materials'}
       onPress={() => router.push({ pathname: '/topic/[id]', params: { id: topic.id } })}
       badge={
-        <GlassPill tone={urgent ? 'flare' : 'glass'}>
+        <GlassPill tone={topic.urgent ? 'flare' : 'glass'}>
           <Icon name="clock" size={13} color="#fff" />
           <Txt role="mono" size={11} color="#fff">
-            {`${overdue ? topic.days - 1 : topic.days} days`}
+            {topic.daysLabel}
           </Txt>
         </GlassPill>
       }
@@ -177,47 +171,40 @@ function TopicCover({ topic, overdue }: { topic: Topic; overdue: boolean }) {
   );
 }
 
-function OverdueBanner() {
+/** Tonight before any plan exists: no sessions to invent, so say what builds them. */
+function NoPlanYet({ topic }: { topic: TopicView }) {
   const p = usePalette();
 
   return (
-    <View
-      style={{
-        marginHorizontal: 20,
-        borderRadius: Radius.lg,
-        padding: 14,
-        paddingRight: 18,
-        backgroundColor: p.flareSoft,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 14,
-      }}>
+    <Card style={{ marginHorizontal: 20, borderRadius: Radius.lg, padding: 18, flexDirection: 'row', gap: 14 }}>
       <View
         style={{
-          width: 46,
-          height: 46,
-          borderRadius: 23,
-          backgroundColor: p.flare,
+          width: 44,
+          height: 44,
+          borderRadius: 22,
+          backgroundColor: p.soft,
           alignItems: 'center',
           justifyContent: 'center',
         }}>
-        <Txt role="displayBold" size={16} lh={18} color="#fff">
-          1
-        </Txt>
-        <Txt role="mono" size={7.5} tracking={0.6} color="#fff">
-          DAY
-        </Txt>
+        <Icon name="moon" color={p.ink} />
       </View>
-      <View style={{ flex: 1, gap: 3 }}>
-        <Txt size={14} lh={19}>
-          Tonight grows from 40 to 65 minutes to absorb Monday.
+      <View style={{ flex: 1, gap: 4 }}>
+        <Txt role="display" size={16}>
+          Nothing to study tonight yet
         </Txt>
-        <Pressable onPress={() => router.push('/wont-fit')} hitSlop={6}>
-          <Txt role="bodySemi" size={13} color={p.flare}>
-            Reschedule instead
+        <Txt size={13.5} lh={20} color={p.dim}>
+          {`Plans are built from your own material. Add a handout or your notes to ${topic.title} and the first night appears here.`}
+        </Txt>
+        <Pressable
+          onPress={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
+          hitSlop={6}
+          accessibilityRole="link"
+          style={{ alignSelf: 'flex-start', paddingTop: 4 }}>
+          <Txt role="bodySemi" size={13.5} color={p.ink}>
+            Add materials
           </Txt>
         </Pressable>
       </View>
-    </View>
+    </Card>
   );
 }

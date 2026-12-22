@@ -1,6 +1,8 @@
 /**
- * Static fixtures lifted from Padayon.dc.html. No network, no persistence —
- * these stand in for the API until the backend exists.
+ * Static fixtures lifted from Padayon.dc.html. No network, no persistence:
+ * each stands in for an API that doesn't exist yet, and goes when it does.
+ * Topics themselves now come from the API (src/data/topics.ts); TOPICS stays
+ * only for the analysis and plan samples until milestones 6 and 7.
  */
 
 import type { CoverKey, SectionArtKey } from './images';
@@ -17,14 +19,6 @@ export type Session = {
   src: string;
   /** Which section illustration the card shows. */
   art: SectionArtKey;
-};
-
-export const TOPIC = {
-  kind: 'Exam',
-  title: 'Human Body\nSystems',
-  when: 'Sat 6 Sep · 08:00',
-  learned: '3 of 8 systems learned',
-  progress: '38%',
 };
 
 /**
@@ -146,13 +140,6 @@ export const SESSIONS_CALM: Session[] = [
   { n: 3, type: 'Review', title: 'Circulatory system', min: '8 min', src: 'Learned 22 Aug', art: 'circulatory' },
 ];
 
-export const SESSIONS_OVERDUE: Session[] = [
-  { n: 1, type: 'Learn', title: 'Nervous system overview', min: '20 min', src: 'Handout 3 · p. 12–14', art: 'nervous' },
-  { n: 2, type: 'Practice', title: 'Neurons: signal path', min: '18 min', src: '18 recall questions', art: 'nervous' },
-  { n: 3, type: 'Learn', title: 'Blood circulation path', min: '15 min', src: 'Lecture 4 · p. 3–9', art: 'circulatory' },
-  { n: 4, type: 'Review', title: 'Skeletal + muscular', min: '12 min', src: 'Carried from Monday', art: 'skeletal' },
-];
-
 export const CONCEPTS = [
   {
     name: 'Neurons',
@@ -233,8 +220,6 @@ export const SOURCES = [
   { label: 'Paste text', icon: 'text' },
   { label: 'Photo', icon: 'camera' },
 ] as const;
-
-export const KINDS = ['Exam', 'Discussion', 'Presentation', 'Assignment', 'Certification', 'Personal'];
 
 export const CONFIDENCE = [
   { label: 'Lost me', effect: 'relearn tomorrow', lvl: 1 },
