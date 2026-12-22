@@ -13,6 +13,7 @@ import {
   rateLimit,
   session,
   topic,
+  uploadGrant,
   user,
   verification,
 } from "../src/db/schema/index.js";
@@ -77,6 +78,10 @@ describe.skipIf(!url)("jobs", () => {
         { id: "old", key: "old", count: 3, lastRequest: Date.now() - (DAY + 60) * 1000 },
         { id: "live", key: "live", count: 3, lastRequest: Date.now() - (DAY - 60) * 1000 },
       ]);
+      await database.db.insert(uploadGrant).values([
+        { userId: "mika", sizeBytes: 10, issuedAt: secondsAgo(DAY + 60), expiresAt: secondsAgo(DAY - 900) },
+        { userId: "mika", sizeBytes: 20, issuedAt: secondsAgo(DAY - 60), expiresAt: secondsAgo(DAY - 1020) },
+      ]);
     }
 
     const left = async () => ({
@@ -85,6 +90,7 @@ describe.skipIf(!url)("jobs", () => {
       codes: (await database.db.select().from(verification)).map((r) => r.id),
       sessions: (await database.db.select().from(session)).map((r) => r.id),
       rateLimits: (await database.db.select().from(rateLimit)).map((r) => r.id),
+      uploadGrants: (await database.db.select().from(uploadGrant)).map((r) => r.sizeBytes),
     });
 
     it("deletes only rows that no longer mean anything, and says how many", async () => {
@@ -92,13 +98,14 @@ describe.skipIf(!url)("jobs", () => {
 
       const purged = await purgeExpired(database.db);
 
-      expect(purged).toEqual({ codeSends: 1, codeFailures: 1, codes: 1, sessions: 1, rateLimits: 1 });
+      expect(purged).toEqual({ codeSends: 1, codeFailures: 1, codes: 1, sessions: 1, rateLimits: 1, uploadGrants: 1 });
       expect(await left()).toEqual({
         codeSends: ["live"],
         codeFailures: ["live"],
         codes: ["late"],
         sessions: ["live"],
         rateLimits: ["live"],
+        uploadGrants: [20],
       });
     });
 
@@ -112,6 +119,7 @@ describe.skipIf(!url)("jobs", () => {
         codes: 0,
         sessions: 0,
         rateLimits: 0,
+        uploadGrants: 0,
       });
     });
   });

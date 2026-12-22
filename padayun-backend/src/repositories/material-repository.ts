@@ -1,7 +1,7 @@
-import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lt, or, sql, sum } from "drizzle-orm";
 
 import type { Database } from "../db/index.js";
-import { material, topic } from "../db/schema/index.js";
+import { material, topic, uploadGrant } from "../db/schema/index.js";
 import type { FileSource } from "../services/material-rules.js";
 
 export type MaterialRow = typeof material.$inferSelect;
@@ -27,40 +27,65 @@ export function createMaterialRepository(db: Database) {
   return {
     /**
      * Starts an upload on a topic the caller has already checked is the
-     * user's, if `allow` accepts the counts the caps are about: materials on
-     * this topic, and uploads in progress across the user's topics. Uploads
-     * unconfirmed for longer than `pendingMinutes` have failed and count for
-     * neither. One user's starts take turns, so two at once can't both slip
-     * under a cap.
+     * user's, if `allow` accepts the counts the caps are about:
+     *
+     * - `onTopic`: materials on this topic, uploaded or still able to be
+     *   (unconfirmed for less than `pendingMinutes`);
+     * - `inFlight`: signed URLs of this user's that still work;
+     * - `bytesToday`: the sizes of every URL issued to this user in a day.
+     *
+     * The last two count grants, not materials: deleting a material doesn't
+     * stop its URL working, so it mustn't give back its place. Records the
+     * grant for this upload, valid for `grantSeconds`. One user's starts take
+     * turns, so two at once can't both slip under a cap.
      */
     async insertUpload(
       userId: string,
       topicId: string,
       values: NewUpload,
-      { pendingMinutes, allow }: { pendingMinutes: number; allow: (counts: { onTopic: number; pending: number }) => void },
+      {
+        pendingMinutes,
+        grantSeconds,
+        allow,
+      }: {
+        pendingMinutes: number;
+        grantSeconds: number;
+        allow: (counts: { onTopic: number; inFlight: number; bytesToday: number }) => void;
+      },
     ): Promise<MaterialRow> {
       return db.transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`material-upload:${userId}`}, 0))`);
-        const live = or(
-          isNotNull(material.storageKey),
-          gt(material.createdAt, sql`now() - make_interval(mins => ${sql.raw(String(Math.trunc(pendingMinutes)))})`),
-        );
         const [onTopic] = await tx
           .select({ n: count() })
           .from(material)
-          .where(and(eq(material.topicId, topicId), live));
-        const [pending] = await tx
-          .select({ n: count() })
-          .from(material)
-          .innerJoin(topic, eq(topic.id, material.topicId))
-          .where(and(eq(topic.userId, userId), isNull(material.storageKey), live));
-        allow({ onTopic: onTopic?.n ?? 0, pending: pending?.n ?? 0 });
+          .where(
+            and(
+              eq(material.topicId, topicId),
+              or(
+                isNotNull(material.storageKey),
+                gt(material.createdAt, sql`now() - make_interval(mins => ${sql.raw(String(Math.trunc(pendingMinutes)))})`),
+              ),
+            ),
+          );
+        const [grants] = await tx
+          .select({
+            inFlight: sql<number>`count(*) filter (where ${uploadGrant.expiresAt} > now())`.mapWith(Number),
+            bytesToday: sum(uploadGrant.sizeBytes).mapWith(Number),
+          })
+          .from(uploadGrant)
+          .where(and(eq(uploadGrant.userId, userId), gt(uploadGrant.issuedAt, sql`now() - interval '1 day'`)));
+        allow({ onTopic: onTopic?.n ?? 0, inFlight: grants?.inFlight ?? 0, bytesToday: grants?.bytesToday ?? 0 });
 
         const [row] = await tx
           .insert(material)
           .values({ topicId, ...values })
           .returning();
         if (!row) throw new Error("insert into material returned no row");
+        await tx.insert(uploadGrant).values({
+          userId,
+          sizeBytes: values.sizeBytes,
+          expiresAt: sql`now() + make_interval(secs => ${sql.raw(String(Math.trunc(grantSeconds)))})`,
+        });
         return row;
       });
     },

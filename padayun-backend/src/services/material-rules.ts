@@ -54,6 +54,12 @@ export const ABANDONED_AFTER_HOURS = 24;
  * connection mustn't lock the student out until the nightly sweep.
  */
 export const PENDING_COUNTS_FOR_MINUTES = 60;
+/**
+ * The most a student can be cleared to upload in a day, summed over the
+ * signed URLs issued (CLAUDE.md §7: every upload costs storage). About 30
+ * files at the largest size, so a real term of handouts fits.
+ */
+export const MAX_UPLOAD_BYTES_PER_DAY = 1024 * 1024 * 1024;
 
 /** Longest file name kept, for display. The rest is cut, keeping the extension. */
 export const FILE_NAME_MAX = 200;

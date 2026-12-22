@@ -1,6 +1,6 @@
 import { HttpError } from "../lib/http-error.js";
 import { logger } from "../lib/logger.js";
-import type { SignedRequest, Storage } from "../lib/storage.js";
+import { type SignedRequest, type Storage, UPLOAD_URL_SECONDS } from "../lib/storage.js";
 import type { MaterialRepository, MaterialRow } from "../repositories/material-repository.js";
 import type { TopicRepository } from "../repositories/topic-repository.js";
 import {
@@ -9,6 +9,7 @@ import {
   MAX_BYTES,
   MAX_MATERIALS_PER_TOPIC,
   MAX_PENDING_UPLOADS,
+  MAX_UPLOAD_BYTES_PER_DAY,
   PENDING_COUNTS_FOR_MINUTES,
   incomingKey,
   materialKey,
@@ -96,7 +97,9 @@ export function createMaterialService({
         },
         {
           pendingMinutes: PENDING_COUNTS_FOR_MINUTES,
-          allow({ onTopic, pending }) {
+          // A minute past the signature's own expiry, so clocks that disagree a little can't free a slot early.
+          grantSeconds: UPLOAD_URL_SECONDS + 60,
+          allow({ onTopic, inFlight, bytesToday }) {
             if (onTopic >= MAX_MATERIALS_PER_TOPIC) {
               throw new HttpError(
                 409,
@@ -104,11 +107,18 @@ export function createMaterialService({
                 `This topic has ${MAX_MATERIALS_PER_TOPIC} files already. Remove one you don’t need before adding another.`,
               );
             }
-            if (pending >= MAX_PENDING_UPLOADS) {
+            if (inFlight >= MAX_PENDING_UPLOADS) {
               throw new HttpError(
                 429,
                 "too_many_uploads",
                 "Several uploads are still on their way. Let those finish, then add this one.",
+              );
+            }
+            if (bytesToday + file.sizeBytes > MAX_UPLOAD_BYTES_PER_DAY) {
+              throw new HttpError(
+                429,
+                "upload_budget",
+                "That’s as much as you can upload in a day. Add this file tomorrow, or upload only the parts you need.",
               );
             }
           },
@@ -129,6 +139,12 @@ export function createMaterialService({
     async confirmUpload(userId: string, id: string): Promise<MaterialRow> {
       const row = await ownedMaterial(userId, id);
       if (row.storageKey) return row;
+      // Past this it stopped counting toward the topic's cap, so it can't be
+      // added now. The app confirms right after sending, well inside it.
+      if (Date.now() - row.createdAt.getTime() > PENDING_COUNTS_FOR_MINUTES * 60_000) {
+        await discard(userId, row);
+        throw new HttpError(422, "upload_expired", "That upload took too long to finish. Upload the file again.");
+      }
 
       const incoming = incomingKey(userId, row.topicId, row.id);
       const stored = await storage.head(incoming);

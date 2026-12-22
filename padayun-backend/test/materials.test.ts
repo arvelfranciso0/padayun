@@ -4,11 +4,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
-import { material, topic, user } from "../src/db/schema/index.js";
+import { material, topic, uploadGrant, user } from "../src/db/schema/index.js";
 import { addDays, utcDate } from "../src/lib/calendar-date.js";
 import type { SignedRequest } from "../src/lib/storage.js";
 import { cleanFileName } from "../src/routes/materials.js";
-import { FILE_NAME_MAX, MAX_MATERIALS_PER_TOPIC, MAX_PENDING_UPLOADS } from "../src/services/material-rules.js";
+import {
+  FILE_NAME_MAX,
+  incomingKey,
+  MAX_MATERIALS_PER_TOPIC,
+  MAX_PENDING_UPLOADS,
+  MAX_UPLOAD_BYTES_PER_DAY,
+} from "../src/services/material-rules.js";
 import {
   captureMailer,
   FILES,
@@ -99,6 +105,7 @@ describe.skipIf(!url || !testS3Endpoint)("materials", () => {
 
   beforeEach(async () => {
     await database.db.delete(topic);
+    await database.db.delete(uploadGrant);
     await files.storage.removeAll("users");
     const res = await a.post("/api/topics").send({ kind: "exam", name: "BIO 101 midterm", deadline: IN_A_MONTH });
     expect(res.status).toBe(201);
@@ -284,6 +291,64 @@ describe.skipIf(!url || !testS3Endpoint)("materials", () => {
 
       expect(res.status).toBe(429);
       expect(res.body.error.code).toBe("too_many_uploads");
+    });
+
+    it("doesn't give back an upload's place when it is deleted: its URL still works", async () => {
+      for (let i = 0; i < MAX_PENDING_UPLOADS; i++) {
+        const { material: row } = await started({ ...pdf, sizeBytes: 10 });
+        expect((await a.delete(`/api/materials/${row.id}`)).status).toBe(204);
+      }
+
+      const res = await start(a, { ...pdf, sizeBytes: 10 });
+
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe("too_many_uploads");
+    });
+
+    it("caps what a student can upload in a day, deletes or not", async () => {
+      const [owner] = await database.db.select({ id: topic.userId }).from(topic);
+      await database.db.insert(uploadGrant).values({
+        userId: owner!.id,
+        sizeBytes: MAX_UPLOAD_BYTES_PER_DAY - 1000,
+        issuedAt: new Date(Date.now() - 60 * 60_000),
+        expiresAt: new Date(Date.now() - 30 * 60_000),
+      });
+
+      expect((await start(a, { ...pdf, sizeBytes: 1000 })).status).toBe(201);
+      const res = await start(a, { ...pdf, sizeBytes: 1 });
+
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe("upload_budget");
+      // Someone else's budget is their own.
+      const theirs = await b.post("/api/topics").send({ kind: "exam", name: "CHEM", deadline: IN_A_MONTH });
+      expect((await start(b, { ...pdf, sizeBytes: 1000 }, theirs.body.topic.id)).status).toBe(201);
+    });
+
+    it("won't confirm an upload that stopped counting toward the topic's cap", async () => {
+      const [row] = await database.db
+        .insert(material)
+        .values({
+          topicId,
+          sourceType: "pdf",
+          fileName: "late.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: FILES.pdf.length,
+          createdAt: new Date(Date.now() - 61 * 60_000),
+        })
+        .returning();
+      const [owner] = await database.db.select({ id: topic.userId }).from(topic);
+      const late = await files.storage.signUpload(incomingKey(owner!.id, topicId, row!.id), {
+        contentType: "application/pdf",
+        contentLength: FILES.pdf.length,
+      });
+      await sendSigned(late, FILES.pdf);
+
+      const res = await a.post(`/api/materials/${row!.id}/uploaded`).send();
+
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("upload_expired");
+      expect(await rows()).toEqual([]);
+      expect(await keysUnder("users")).toEqual([]);
     });
 
     it("holds the cap when uploads start all at once", async () => {
