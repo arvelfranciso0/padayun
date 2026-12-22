@@ -69,6 +69,23 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Applies pending migrations (drizzle/), then exits; the API and worker wait
+  # for it, so a fresh database gets its tables before the first request. It
+  # runs on every `up`, and does nothing when there is nothing new. After
+  # `npm run db:generate`, `docker compose up -d` applies the new one.
+  migrate:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    volumes:
+      - .:/app
+      - /app/node_modules
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["npx", "drizzle-kit", "migrate"]
+    restart: "no"
+
   # The API and the worker run the same image and read the same .env (copy
   # .env.example). Inside compose, Postgres, Redis and storage are reached by
   # service name, so those URLs are set here and override .env's localhost
@@ -99,6 +116,8 @@ services:
         condition: service_healthy
       s3-init:
         condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
     command: ["npx", "nodemon", "-L", "--ext", "ts", "--exec", "npx tsx", "src/index.ts"]
 
   # Queued and scheduled jobs (src/jobs), in their own process.
@@ -120,6 +139,8 @@ services:
       redis:
         condition: service_healthy
       s3-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     command: ["npx", "nodemon", "-L", "--ext", "ts", "--exec", "npx tsx", "src/worker.ts"]
 
