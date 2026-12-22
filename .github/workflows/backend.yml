@@ -24,6 +24,24 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A throwaway Postgres for the database tests (test/db.test.ts). The database
+    # name contains "test", which those tests require before they wipe it.
+    # `trust` auth means no password at all: the container lives for one run and
+    # is only reachable from this job, and a password here, even a dummy one,
+    # gets flagged by secret scanners.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: padayun_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d padayun_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     defaults:
       run:
         working-directory: padayun-backend
@@ -43,6 +61,18 @@ jobs:
 
       - name: Test
         run: npm test
+        env:
+          TEST_DATABASE_URL: postgresql://postgres@localhost:5432/padayun_test
+
+      # Fails if the schema changed without a matching migration being generated.
+      - name: Migrations match the schema
+        run: |
+          npx drizzle-kit generate --name ci-drift-check
+          if [ -n "$(git status --porcelain drizzle)" ]; then
+            echo "::error::src/db/schema changed but no migration was generated. Run: npm run db:generate"
+            git status --porcelain drizzle
+            exit 1
+          fi
 
       # Compiles src into dist exactly as a deploy would.
       - name: Build

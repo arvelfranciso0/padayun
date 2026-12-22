@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
 
-const app = createApp({ CORS_ORIGINS: ["http://localhost:8081"], TRUST_PROXY: 0 });
+const config = { CORS_ORIGINS: ["http://localhost:8081"], TRUST_PROXY: 0 };
+const app = createApp({ config, checks: { database: async () => {} } });
 
 describe("GET /health", () => {
   it("answers ok with uptime and a timestamp", async () => {
@@ -19,6 +20,31 @@ describe("GET /health", () => {
     const res = await request(app).get("/health");
 
     expect(res.headers["x-request-id"]).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe("GET /ready", () => {
+  it("is ready when the database answers", async () => {
+    const res = await request(app).get("/ready");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ status: "ready", checks: { database: "ok" } });
+  });
+
+  it("answers 503 when the database is down, without leaking why", async () => {
+    const down = createApp({
+      config,
+      checks: {
+        database: async () => {
+          throw new Error("connect ECONNREFUSED 10.0.0.5:5432 password=hunter2");
+        },
+      },
+    });
+    const res = await request(down).get("/ready");
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: "unavailable", checks: { database: "down" } });
+    expect(JSON.stringify(res.body)).not.toMatch(/ECONNREFUSED|hunter2/);
   });
 });
 

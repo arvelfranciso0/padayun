@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseEnv } from "../src/config/env.js";
+import { parseEnv, requireDatabaseUrl } from "../src/config/env.js";
 
 describe("parseEnv", () => {
   it("fills in safe defaults", () => {
@@ -27,5 +27,16 @@ describe("parseEnv", () => {
 
   it("names every bad setting at once", () => {
     expect(() => parseEnv({ PORT: "eighty", NODE_ENV: "staging" })).toThrow(/PORT[\s\S]*NODE_ENV|NODE_ENV[\s\S]*PORT/);
+  });
+
+  it("accepts a postgres URL and rejects anything else", () => {
+    expect(parseEnv({ DATABASE_URL: "postgresql://localhost:5432/padayun" }).DATABASE_URL).toBe(
+      "postgresql://localhost:5432/padayun",
+    );
+    expect(() => parseEnv({ DATABASE_URL: "mysql://localhost/padayun" })).toThrow(/DATABASE_URL/);
+  });
+
+  it("refuses to start the server without a database URL", () => {
+    expect(() => requireDatabaseUrl({})).toThrow(/DATABASE_URL/);
   });
 });

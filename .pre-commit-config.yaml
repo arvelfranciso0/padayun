@@ -1,0 +1,23 @@
+# Secret scanning before every commit, for the whole repo (backend and mobile).
+# https://docs.gitguardian.com/ggshield-docs/integrations/git-hooks/pre-commit
+#
+# One-time setup per machine:
+#   1. pip install pre-commit
+#   2. pre-commit install            (run in the repo root)
+#   3. Create a GitGuardian personal access token at
+#      https://dashboard.gitguardian.com/api/personal-access-tokens
+#      and set it as the GITGUARDIAN_API_KEY environment variable.
+#      Never commit it: it belongs in your environment, not in a file in this repo.
+#
+# With no API key the hook fails, and so does the commit. That's on purpose: an
+# unscanned commit is what this hook exists to stop.
+#
+# Skipping ggshield for one commit (only after checking the finding is a false
+# positive):  SKIP=ggshield git commit -m "..."
+repos:
+  - repo: https://github.com/gitguardian/ggshield
+    rev: v1.57.0
+    hooks:
+      - id: ggshield
+        language_version: python3
+        stages: [pre-commit]

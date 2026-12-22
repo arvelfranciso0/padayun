@@ -150,6 +150,8 @@ Schema flows: Better Auth CLI generates the Drizzle schema → drizzle-kit migra
 
 `user` / `session` / `account` (Better Auth owns these) · `topic` · `material` · `material_page` · `section` · `concept` · `plan` · `plan_day` · `session_block` · **`concept_state`** · `feedback` · `adaptation` · `entitlement` · `usage_counter`
 
+**Schema conventions (2026-12-22):** tables use Drizzle 1.0's `snakeCase.table(...)` (camelCase in TS, snake_case in Postgres). Every user-owned root row carries `userId` (Better Auth ids are `text`) and every query filters by it. Spec rules are enforced as named `CHECK` constraints, not only in zod: minutes 10–120 in 5s, rest weekdays 0–6, a `failed` material needs a fix message, and a material has an analysis `status` only once `analysisRequestedAt` (the analysis consent) is set. Remember a `CHECK` passes on NULL. Change the schema, then `npm run db:generate`; CI fails if the two drift.
+
 **`concept_state` is the heart of the app** — it holds confidence and the next-review date, and it's what makes the plan adaptive rather than static. Everything else is scaffolding around it.
 
 ### API surface
