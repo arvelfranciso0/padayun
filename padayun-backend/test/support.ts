@@ -34,10 +34,10 @@ export function captureMailer() {
   };
 }
 
-export function testAuth(db: Database, mailer: Mailer) {
+export function testAuth(db: Database, mailer: Mailer, { trustExpoGo = false } = {}) {
   return createAuth({
     db,
-    settings: { secret: TEST_SECRET, baseURL: TEST_BASE_URL, webOrigins: [WEB_ORIGIN] },
+    settings: { secret: TEST_SECRET, baseURL: TEST_BASE_URL, webOrigins: [WEB_ORIGIN], trustExpoGo },
     mailer,
   });
 }

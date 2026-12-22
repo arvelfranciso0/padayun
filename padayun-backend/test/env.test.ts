@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseEnv, requireAuthSettings, requireDatabaseUrl } from "../src/config/env.js";
-import { logMailer, mailerFor } from "../src/lib/mailer.js";
+import { logMailer, mailerFor, mustEncrypt } from "../src/lib/mailer.js";
 
 describe("parseEnv", () => {
   it("fills in safe defaults", () => {
@@ -13,7 +13,15 @@ describe("parseEnv", () => {
       LOG_LEVEL: "info",
       CORS_ORIGINS: [],
       TRUST_PROXY: 0,
+      S3_REGION: "us-east-1",
+      S3_FORCE_PATH_STYLE: false,
     });
+  });
+
+  it("reads S3_FORCE_PATH_STYLE as a boolean and refuses anything but true or false", () => {
+    expect(parseEnv({ S3_FORCE_PATH_STYLE: "true" }).S3_FORCE_PATH_STYLE).toBe(true);
+    expect(parseEnv({ S3_FORCE_PATH_STYLE: "false" }).S3_FORCE_PATH_STYLE).toBe(false);
+    expect(() => parseEnv({ S3_FORCE_PATH_STYLE: "yes" })).toThrow();
   });
 
   it("splits and trims the CORS allowlist", () => {
@@ -53,7 +61,43 @@ describe("parseEnv", () => {
     expect(mailerFor({ MAILER: "log", NODE_ENV: "development" })).toBe(logMailer);
     expect(() => mailerFor({ NODE_ENV: "development" })).toThrow(/MAILER/);
     expect(() => mailerFor({ MAILER: "log", NODE_ENV: "production" })).toThrow(/refused in production/);
-    expect(() => parseEnv({ MAILER: "smtp" })).toThrow(/MAILER/);
+    expect(() => parseEnv({ MAILER: "sendgrid" })).toThrow(/MAILER/);
+  });
+
+  it("sends by SMTP only with both SMTP_URL and MAIL_FROM, naming what's missing", () => {
+    expect(() => mailerFor({ MAILER: "smtp", NODE_ENV: "development" })).toThrow(/SMTP_URL[\s\S]*MAIL_FROM/);
+    expect(() => mailerFor({ MAILER: "smtp", NODE_ENV: "production", SMTP_URL: "smtp://mail.example:587" })).toThrow(
+      /MAIL_FROM/,
+    );
+    const mailer = mailerFor({
+      MAILER: "smtp",
+      NODE_ENV: "production",
+      SMTP_URL: "smtps://user:p%40ss@mail.example:465",
+      MAIL_FROM: "Padayon <no-reply@padayon.app>",
+    });
+    expect(typeof mailer.send).toBe("function");
+  });
+
+  it("requires encrypted SMTP except to a local Mailpit outside production", () => {
+    expect(mustEncrypt("smtp://localhost:1025", "development")).toBe(false);
+    expect(mustEncrypt("smtp://mailpit:1025", "development")).toBe(false);
+    expect(mustEncrypt("smtp://127.0.0.1:1025", "test")).toBe(false);
+    // A real provider, even when NODE_ENV was left at its development default.
+    expect(mustEncrypt("smtp://user:pass@smtp.resend.com:587", "development")).toBe(true);
+    expect(mustEncrypt("smtp://localhost.evil.example:587", "development")).toBe(true);
+    expect(mustEncrypt("smtp://localhost:1025", "production")).toBe(true);
+  });
+
+  it("accepts only smtp:// or smtps:// SMTP URLs, without printing them", () => {
+    const env = parseEnv({ SMTP_URL: "smtp://user:p%40ss@mail.example:587", MAIL_FROM: "no-reply@padayon.app" });
+    expect(env.SMTP_URL).toBe("smtp://user:p%40ss@mail.example:587");
+
+    for (const bad of ["http://mail.example", "smtp://mail.example/inbox", "smtp://mail.example:587?requireTLS=false"]) {
+      expect(() => parseEnv({ SMTP_URL: bad })).toThrow(/SMTP_URL must look like/);
+    }
+    // The URL can hold a password: the error names the setting, not its value.
+    expect(() => parseEnv({ SMTP_URL: "smtp://user:hunter2@mail.example/x" })).not.toThrow(/hunter2/);
+    expect(() => parseEnv({ MAIL_FROM: "Padayon" })).toThrow(/MAIL_FROM/);
   });
 
   it("returns the auth settings when both are set", () => {

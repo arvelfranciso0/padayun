@@ -1,10 +1,10 @@
-import { router } from 'expo-router';
-import { useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Alert, Platform, Pressable, View } from 'react-native';
 
 import { Avatar, Header, Icon, PageScreen, SettingsGroup, SettingsRow, Txt } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { FILES, USER } from '@/data/fixtures';
+import { FILES } from '@/data/fixtures';
 import { summarise, useNotificationPrefs } from '@/data/notifications';
 import { clearProfileEdits, useProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
@@ -13,13 +13,15 @@ import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
 
 /**
- * Account: who is signed in, which providers are linked, the plan, and where
- * the user's materials are. Static for now — Better Auth owns the real values.
+ * Account: who is signed in, how they sign in, the plan, and where the user's
+ * materials are. The profile and sign-in come from the account; the plan and
+ * materials are still fixtures until their milestones.
  */
 export default function Account() {
   const p = usePalette();
   const profile = useProfile();
   const [loggingOut, setLoggingOut] = useState(false);
+  const passwordChanged = usePasswordChanged();
   const [logOutFailure, setLogOutFailure] = useState<string | null>(null);
   const notifications = useNotificationPrefs();
 
@@ -104,18 +106,12 @@ export default function Account() {
         </View>
       </View>
 
-      <SettingsGroup title="Connected accounts">
-        <SettingsRow
-          mark="G"
-          label="Google"
-          value={USER.email}
-          action={{ text: 'Disconnect', onPress: () => {} }}
-        />
-        <SettingsRow mark="A" label="Apple" value="Not connected" action={{ text: 'Connect', onPress: () => {}, primary: true }} />
+      {/* Google and Apple join this group once the backend offers them. */}
+      <SettingsGroup title="Sign-in">
         <SettingsRow
           icon="key"
           label="Password"
-          value={`Last changed ${USER.passwordChanged}`}
+          value={passwordChanged ? `Last changed ${passwordChanged}` : undefined}
           onPress={() => router.push('/change-password')}
           action={{ text: 'Change', onPress: () => router.push('/change-password') }}
         />
@@ -225,4 +221,34 @@ export default function Account() {
       </Pressable>
     </PageScreen>
   );
+}
+
+/**
+ * When the password was last set, as "12 Aug": the password sign-in's last
+ * change on the account. Read again each time Account comes into view, so it
+ * is current after Change password. Nothing while it loads, or if it can't be read.
+ */
+function usePasswordChanged() {
+  const [changed, setChanged] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    let live = true;
+    authClient
+      .listAccounts()
+      .then(({ data }) => {
+        const password = data?.find((account) => account.providerId === 'credential');
+        if (live && password) {
+          setChanged(new Date(password.updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }));
+        }
+      })
+      .catch(() => {
+        // Offline: the row just shows no date.
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  useFocusEffect(refresh);
+
+  return changed;
 }

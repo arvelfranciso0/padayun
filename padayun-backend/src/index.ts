@@ -12,7 +12,7 @@ const authSettings = requireAuthSettings(env);
 const database = createDatabase(requireDatabaseUrl(env));
 const auth = createAuth({
   db: database.db,
-  settings: { ...authSettings, webOrigins: env.CORS_ORIGINS },
+  settings: { ...authSettings, webOrigins: env.CORS_ORIGINS, trustExpoGo: env.NODE_ENV === "development" },
   mailer,
 });
 const app = createApp({ checks: { database: database.ping }, auth, db: database.db });
