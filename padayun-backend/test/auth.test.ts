@@ -465,7 +465,7 @@ describe.skipIf(!url)("auth", () => {
    */
   describe("per-account code limits", () => {
     const SEND_CODE = "/api/auth/email-otp/send-verification-otp";
-    const { code_sent: SENDS, code_failed: FAILURES } = ACCOUNT_LIMITS;
+    const { code_sent: SENDS, wrong_verification_code: FAILURES } = ACCOUNT_LIMITS;
     let spread: ReturnType<typeof createApp>;
     let ip = 0;
     /** A different client address for every request. */
@@ -555,20 +555,52 @@ describe.skipIf(!url)("auth", () => {
       expect(mika!.emailVerified).toBe(false);
     });
 
-    it("counts every endpoint that checks a code against the same email", async () => {
+    it("counts each kind of code apart: wrong verification codes don't block a password reset", async () => {
       await signedUpAndVerified();
-      expect((await requestReset(EMAIL)).status).toBe(200);
       // verify-email on a verified account is refused as a wrong code, and counted as one.
       for (let n = 0; n < FAILURES.max; n++) expect((await guess("000000")).status).toBe(400);
+      // Every endpoint that checks a verification code shares that count.
+      const check = await request(spread)
+        .post("/api/auth/email-otp/check-verification-otp")
+        .set(elsewhere())
+        .send({ email: EMAIL, type: "email-verification", otp: "000000" });
+      expect(check.status).toBe(429);
+      expect(check.body.code).toBe("TOO_MANY_WRONG_CODES");
 
+      expect((await requestReset(EMAIL)).status).toBe(200);
       const reset = await request(spread)
         .post("/api/auth/email-otp/reset-password")
         .set(elsewhere())
         .send({ email: EMAIL, otp: mail.codeFor(EMAIL), password: "chemistry202" });
 
-      expect(reset.status).toBe(429);
-      expect(reset.body.code).toBe("TOO_MANY_WRONG_CODES");
-      expect((await signIn()).status).toBe(200); // the password didn't change
+      expect(reset.status).toBe(200);
+      expect((await signIn(undefined, "chemistry202")).status).toBe(200);
+    });
+
+    it("counts email-change requests only from a session, so nobody can spend another's limits", async () => {
+      const mika = await signedUpAndVerified();
+      await database.db.delete(authLimit); // the sign-up's code
+      const anonymous = (path: string, body: Record<string, unknown>) =>
+        request(spread).post(`/api/auth/email-otp/${path}`).set(elsewhere()).send(body);
+
+      for (let n = 0; n <= FAILURES.max; n++) {
+        expect((await anonymous("request-email-change", { newEmail: EMAIL, otp: "000000" })).status).toBe(401);
+        expect((await anonymous("change-email", { newEmail: EMAIL, otp: "000000" })).status).toBe(401);
+      }
+      expect(await database.db.select().from(authLimit)).toEqual([]);
+
+      // From Mika's own session, a wrong current-address code still counts.
+      const own = await mika
+        .post("/api/auth/email-otp/request-email-change")
+        .set(FROM_APP)
+        .send({ newEmail: "mika.larsen@uni.edu", otp: "000000" });
+
+      expect(own.status).toBe(400);
+      const rows = await database.db.select().from(authLimit);
+      expect(rows.map((r) => [r.action, r.count]).sort()).toEqual([
+        ["code_sent", 1],
+        ["wrong_verification_code", 1],
+      ]);
     });
 
     it("doesn't count a right code", async () => {

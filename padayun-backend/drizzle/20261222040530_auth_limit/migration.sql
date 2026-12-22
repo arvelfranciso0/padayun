@@ -1,4 +1,4 @@
-CREATE TYPE "auth_limit_action" AS ENUM('code_sent', 'code_failed');--> statement-breakpoint
+CREATE TYPE "auth_limit_action" AS ENUM('code_sent', 'wrong_verification_code', 'wrong_reset_code', 'wrong_email_change_code');--> statement-breakpoint
 CREATE TABLE "auth_limit" (
 	"email_key" text,
 	"action" "auth_limit_action",

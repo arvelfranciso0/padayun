@@ -13,14 +13,27 @@ import { authLimit } from "../db/schema/index.js";
  * enough addresses could keep guessing at one account's codes forever. These
  * count per email instead, across every code sent to it.
  */
+const HOUR = 60 * 60;
+const WRONG_CODES = { max: 10, windowSeconds: 24 * HOUR } as const;
+
+/**
+ * Wrong codes are counted per kind of code (the plugin keeps one code per
+ * kind and email), so every guess at a given code counts against the same
+ * limit, but guesses at one kind can't use up another's.
+ */
 export const ACCOUNT_LIMITS = {
-  /** Codes emailed to one address. */
-  code_sent: { max: 5, windowSeconds: 60 * 60 },
-  /** Wrong (or expired) codes entered for one address. */
-  code_failed: { max: 10, windowSeconds: 24 * 60 * 60 },
+  /** Codes emailed to one address, of any kind. */
+  code_sent: { max: 5, windowSeconds: HOUR },
+  /** Wrong (or expired) email-verification codes: verify-email, and the current-address step of changing email. */
+  wrong_verification_code: WRONG_CODES,
+  /** Wrong password-reset codes. */
+  wrong_reset_code: WRONG_CODES,
+  /** Wrong codes sent to a new address when changing email. */
+  wrong_email_change_code: WRONG_CODES,
 } as const;
 
 export type LimitAction = keyof typeof ACCOUNT_LIMITS;
+export type WrongCodeAction = Exclude<LimitAction, "code_sent">;
 
 /** One counted attempt, so it can be given back if it turns out not to count. */
 export type Held = { action: LimitAction; emailKey: string; windowStart: Date };

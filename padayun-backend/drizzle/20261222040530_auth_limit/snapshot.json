@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "48e4dcf6-25b7-4a18-94be-f3695d270b83",
+  "id": "dabf72a7-4acf-455d-b054-2b46a97c3e37",
   "prevIds": [
     "34477298-0e0f-4b4f-8e96-99e792a40a73"
   ],
@@ -9,7 +9,9 @@
     {
       "values": [
         "code_sent",
-        "code_failed"
+        "wrong_verification_code",
+        "wrong_reset_code",
+        "wrong_email_change_code"
       ],
       "name": "auth_limit_action",
       "entityType": "enums",

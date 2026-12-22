@@ -1,8 +1,17 @@
 import { sql } from "drizzle-orm";
 import { check, integer, pgEnum, primaryKey, snakeCase, text, timestamp } from "drizzle-orm/pg-core";
 
-/** What is counted per email: codes sent to it, and wrong guesses at them. */
-export const authLimitAction = pgEnum("auth_limit_action", ["code_sent", "code_failed"]);
+/**
+ * What is counted per email: codes sent to it, and wrong guesses at each kind
+ * of code, counted apart so guessing at one kind can't lock the owner out of
+ * another (wrong verify-email codes don't block a password reset).
+ */
+export const authLimitAction = pgEnum("auth_limit_action", [
+  "code_sent",
+  "wrong_verification_code",
+  "wrong_reset_code",
+  "wrong_email_change_code",
+]);
 
 /**
  * Per-account auth limits (src/auth/account-limits.ts). Better Auth's own
