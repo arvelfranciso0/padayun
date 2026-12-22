@@ -41,3 +41,5 @@ export {
 export { TopBar } from './top-bar';
 export { Avatar } from './avatar';
 export { SettingsGroup, SettingsRow, SettingsToggle } from './settings';
+export { MonthPicker } from './month-picker';
+export { LoadError, Loading } from './status';

@@ -5,6 +5,8 @@ import { Pressable, View } from 'react-native';
 import {
   GlassPill,
   Icon,
+  LoadError,
+  Loading,
   MediaCard,
   Meter,
   PageScreen,
@@ -14,14 +16,16 @@ import {
   Txt,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { TOPICS, type Topic } from '@/data/fixtures';
 import { COVERS } from '@/data/images';
+import { type TopicView, useTopics, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
+import { errorMessage } from '@/lib/api';
+import { today } from '@/lib/calendar-date';
 
 const VIEWS = ['All', 'Planned', 'In progress', 'Needs materials'] as const;
 type ViewName = (typeof VIEWS)[number];
 
-const MATCH: Record<ViewName, (t: Topic) => boolean> = {
+const MATCH: Record<ViewName, (t: TopicView) => boolean> = {
   All: () => true,
   Planned: (t) => t.stage === 'planned',
   'In progress': (t) => t.stage === 'analysing',
@@ -32,21 +36,32 @@ const MATCH: Record<ViewName, (t: Topic) => boolean> = {
 export default function Topics() {
   const p = usePalette();
   const [view, setView] = useState<ViewName>('All');
+  const topicsQuery = useTopics();
 
-  const topics = useMemo(
-    () => [...TOPICS].filter(MATCH[view]).sort((a, b) => a.days - b.days),
-    [view],
-  );
+  // The API already sends them soonest first.
+  const now = today();
+  const all = useMemo(() => (topicsQuery.data ?? []).map((t) => viewTopic(t, now)), [topicsQuery.data, now]);
+  const topics = all.filter(MATCH[view]);
+  const subtitle = !topicsQuery.isSuccess
+    ? 'Soonest first'
+    : all.length === 0
+      ? 'No deadlines yet'
+      : `${all.length === 1 ? '1 deadline' : `${all.length} deadlines`} · soonest first`;
 
   return (
     <PageScreen tabInset contentStyle={{ paddingTop: 8 }}>
       <PageTitle
         title="Topics"
-        subtitle={`${TOPICS.length} deadlines · soonest first`}
+        subtitle={subtitle}
         right={<IconButton name="plus" variant="ink" onPress={() => router.push('/create')} accessibilityLabel="New topic" />}
       />
 
       <PillTabs items={VIEWS} value={view} onChange={setView} />
+
+      {topicsQuery.isPending ? <Loading label="Loading your topics" /> : null}
+      {topicsQuery.isError ? (
+        <LoadError message={errorMessage(topicsQuery.error)} onRetry={() => topicsQuery.refetch()} />
+      ) : null}
 
       <View style={{ paddingHorizontal: 20, flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
         {topics.map((t) => (
@@ -55,14 +70,14 @@ export default function Topics() {
               source={COVERS[t.cover]}
               width="100%"
               imageHeight={150}
-              kicker={t.kind}
+              kicker={t.kindLabel}
               title={t.title}
               lines={[t.when]}
               onPress={() => router.push({ pathname: '/topic/[id]', params: { id: t.id } })}
               badge={
-                <GlassPill tone={t.days <= 14 ? 'flare' : 'glass'}>
+                <GlassPill tone={t.urgent ? 'flare' : 'glass'}>
                   <Txt role="mono" size={10.5} color="#fff">
-                    {`${t.days}d`}
+                    {t.days > 0 ? `${t.days}d` : t.daysLabel}
                   </Txt>
                 </GlassPill>
               }

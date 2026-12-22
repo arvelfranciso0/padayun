@@ -5,6 +5,7 @@ import {
   Figtree_600SemiBold,
 } from '@expo-google-fonts/figtree';
 import { Sora_600SemiBold, Sora_700Bold } from '@expo-google-fonts/sora';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -13,6 +14,7 @@ import { useColorScheme } from 'react-native';
 
 import { Colors } from '@/constants/theme';
 import { authClient } from '@/lib/auth';
+import { queryClient } from '@/lib/query';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -52,6 +54,13 @@ export default function RootLayout() {
   const [sessionReady, setSessionReady] = useState(false);
   if (!sessionReady && (!isPending || !!session)) setSessionReady(true);
 
+  // Signing out, deleting the account or logging in as someone else drops
+  // everything fetched for the previous user, so nothing of theirs shows.
+  const userId = session?.user.id;
+  useEffect(() => {
+    queryClient.clear();
+  }, [userId]);
+
   useEffect(() => {
     if (fontsReady && sessionReady) {
       SplashScreen.hideAsync();
@@ -76,19 +85,21 @@ export default function RootLayout() {
   };
 
   return (
-    <ThemeProvider value={navigationTheme}>
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: palette.paper },
-        }}>
-        <Stack.Protected guard={!!session}>
-          <Stack.Screen name="(app)" />
-          <Stack.Screen name="(modal)" />
-        </Stack.Protected>
-        <Stack.Screen name="(auth)" />
-        <Stack.Screen name="legal" />
-      </Stack>
-    </ThemeProvider>
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider value={navigationTheme}>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: palette.paper },
+          }}>
+          <Stack.Protected guard={!!session}>
+            <Stack.Screen name="(app)" />
+            <Stack.Screen name="(modal)" />
+          </Stack.Protected>
+          <Stack.Screen name="(auth)" />
+          <Stack.Screen name="legal" />
+        </Stack>
+      </ThemeProvider>
+    </QueryClientProvider>
   );
 }

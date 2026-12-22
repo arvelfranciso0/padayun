@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, TextInput, View } from 'react-native';
 
 import {
   Card,
@@ -11,30 +11,78 @@ import {
   InkPanel,
   Kicker,
   MinutesStepper,
+  MonthPicker,
   PageScreen,
   PrimaryButton,
   Txt,
 } from '@/components/pad';
-import { Elevation, Radius } from '@/constants/theme';
-import { KINDS } from '@/data/fixtures';
+import { Elevation, Radius, Type } from '@/constants/theme';
 import { COVERS, KIND_COVER } from '@/data/images';
+import {
+  isUsableName,
+  KIND_LABEL,
+  latestDeadline,
+  TOPIC_KINDS,
+  TOPIC_NAME_MAX,
+  type TopicKind,
+  useCreateTopic,
+} from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
+import { errorMessage } from '@/lib/api';
+import { type CalendarDate, daysBetween, shortDay, today } from '@/lib/calendar-date';
 import { goBack } from '@/lib/navigation';
 
 const TITLES = ['What is this for?', 'What is it called?', 'When is it, and how long a night?'];
 
-/** The 3-step wizard is one route — the step is local state, not a destination. */
+/** The 3-step wizard is one route: the step is local state, not a destination. */
 export default function Create() {
   const p = usePalette();
   const [step, setStep] = useState(1);
-  const [kind, setKind] = useState('Exam');
+  const [kind, setKind] = useState<TopicKind>('exam');
+  const [name, setName] = useState('');
+  const [deadline, setDeadline] = useState<CalendarDate | null>(null);
   const [minutes, setMinutes] = useState(40);
+  const create = useCreateTopic();
+
+  const now = today();
+  const nameOk = isUsableName(name);
 
   const back = () => (step === 1 ? goBack('/') : setStep(step - 1));
-  const next = () =>
-    step === 3
-      ? router.replace({ pathname: '/topic/[id]/materials', params: { id: 'bio101' } })
-      : setStep(step + 1);
+
+  const submit = () => {
+    if (!deadline || create.isPending) return;
+    create.mutate(
+      { kind, name: name.trim(), deadline, minutesPerNight: minutes },
+      {
+        // Replace, so back from materials doesn't land in a wizard for a topic that now exists.
+        onSuccess: (topic) => router.replace({ pathname: '/topic/[id]/materials', params: { id: topic.id } }),
+      },
+    );
+  };
+
+  const footer =
+    step === 1 ? (
+      <PrimaryButton label="Continue" onPress={() => setStep(2)} />
+    ) : step === 2 ? (
+      <PrimaryButton
+        label={nameOk ? 'Continue' : 'Name it to continue'}
+        disabled={!nameOk}
+        onPress={() => setStep(3)}
+      />
+    ) : (
+      <View style={{ gap: 10 }}>
+        {create.isError ? (
+          <Txt size={13.5} lh={19} color={p.flare} accessibilityRole="alert" style={{ paddingHorizontal: 6 }}>
+            {errorMessage(create.error)}
+          </Txt>
+        ) : null}
+        <PrimaryButton
+          label={!deadline ? 'Pick the deadline' : create.isPending ? 'Saving…' : 'Add materials'}
+          disabled={!deadline || create.isPending}
+          onPress={submit}
+        />
+      </View>
+    );
 
   return (
     <PageScreen
@@ -56,7 +104,7 @@ export default function Create() {
           </View>
         </View>
       }
-      footer={<PrimaryButton label={step === 3 ? 'Add materials' : 'Continue'} onPress={next} />}
+      footer={footer}
       contentStyle={{ paddingHorizontal: 20, gap: 20 }}>
       <Txt role="display" size={29} lh={34} tracking={-1}>
         {TITLES[step - 1]}
@@ -64,7 +112,7 @@ export default function Create() {
 
       {step === 1 ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-          {KINDS.map((k) => (
+          {TOPIC_KINDS.map((k) => (
             <KindTile
               key={k}
               kind={k}
@@ -81,13 +129,21 @@ export default function Create() {
       {step === 2 ? (
         <View style={{ gap: 14 }}>
           <Card style={{ borderRadius: Radius.lg, padding: 20, gap: 8 }}>
-            <Kicker size={9.5}>{`${kind} title`}</Kicker>
-            <Txt role="bodyMedium" size={22} tracking={-0.5}>
-              Human Body Systems
-              <Txt role="bodyMedium" size={22} color={p.ink}>
-                |
-              </Txt>
-            </Txt>
+            <Kicker size={9.5}>{`${KIND_LABEL[kind]} title`}</Kicker>
+            <TextInput
+              value={name}
+              onChangeText={setName}
+              placeholder="Human Body Systems"
+              placeholderTextColor={p.dim}
+              maxLength={TOPIC_NAME_MAX}
+              autoFocus
+              autoCapitalize="words"
+              returnKeyType="next"
+              onSubmitEditing={() => nameOk && setStep(3)}
+              accessibilityLabel={`${KIND_LABEL[kind]} title`}
+              selectionColor={p.ink}
+              style={{ fontFamily: Type.bodyMedium, fontSize: 22, letterSpacing: -0.5, color: p.text, padding: 0 }}
+            />
           </Card>
           <Txt size={14} lh={21} color={p.dim}>
             Whatever your lecturer calls it. Materials get matched to this name later.
@@ -106,26 +162,28 @@ export default function Create() {
               justifyContent: 'space-between',
               ...Elevation.primary,
             }}>
-            <View style={{ gap: 3 }}>
+            <View style={{ gap: 3, flex: 1 }}>
               <Txt role="mono" size={10} tracking={1.2} color="rgba(255,255,255,0.85)">
                 DEADLINE
               </Txt>
               <Txt role="bodySemi" size={20} color="#fff">
-                Sat 6 Sep
+                {deadline ? shortDay(deadline, now) : 'Pick a day below'}
               </Txt>
               <Txt role="mono" size={11} color="rgba(255,255,255,0.85)">
-                08:00
+                It never moves
               </Txt>
             </View>
             <View style={{ alignItems: 'center' }}>
               <Txt role="displayBold" size={42} tracking={-1.6} lh={44} color="#fff">
-                12
+                {deadline ? daysBetween(now, deadline) : '–'}
               </Txt>
               <Txt role="mono" size={9.5} tracking={1.8} color="rgba(255,255,255,0.85)">
-                DAYS
+                {deadline && daysBetween(now, deadline) === 1 ? 'DAY' : 'DAYS'}
               </Txt>
             </View>
           </InkPanel>
+
+          <MonthPicker value={deadline} onChange={setDeadline} min={now} max={latestDeadline(now)} />
 
           <MinutesStepper
             title="A night, at most"
@@ -140,13 +198,15 @@ export default function Create() {
 }
 
 /** A topic kind as a photo tile. Chosen gets a jade ring and a check. */
-function KindTile({ kind, selected, onPress }: { kind: string; selected: boolean; onPress: () => void }) {
+function KindTile({ kind, selected, onPress }: { kind: TopicKind; selected: boolean; onPress: () => void }) {
   const p = usePalette();
+  const label = KIND_LABEL[kind];
 
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="radio"
+      accessibilityLabel={label}
       accessibilityState={{ checked: selected }}
       style={({ pressed }) => ({
         width: '47.8%',
@@ -158,7 +218,7 @@ function KindTile({ kind, selected, onPress }: { kind: string; selected: boolean
         backgroundColor: p.fold,
         opacity: pressed ? 0.92 : 1,
       })}>
-      <Image source={COVERS[KIND_COVER[kind]]} contentFit="cover" style={{ position: 'absolute', width: '100%', height: '100%' }} />
+      <Image source={COVERS[KIND_COVER[label]!]} contentFit="cover" style={{ position: 'absolute', width: '100%', height: '100%' }} />
       <LinearGradient
         colors={['rgba(10,25,22,0)', 'rgba(10,25,22,0.72)']}
         locations={[0.35, 1]}
@@ -181,7 +241,7 @@ function KindTile({ kind, selected, onPress }: { kind: string; selected: boolean
           ) : null}
         </View>
         <Txt role="display" size={16} color="#fff">
-          {kind}
+          {label}
         </Txt>
       </View>
     </Pressable>
