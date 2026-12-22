@@ -1,4 +1,4 @@
-import { and, asc, between, count, eq, inArray, sum } from "drizzle-orm";
+import { and, asc, between, count, eq, gt, inArray, isNull, lt, or, sum } from "drizzle-orm";
 
 import type { Database } from "../db/index.js";
 import { concept, material, plan, section, sessionBlock, topic } from "../db/schema/index.js";
@@ -13,6 +13,32 @@ export type SessionRow = typeof sessionBlock.$inferSelect & {
   fileName: string | null;
   concepts: { id: string; name: string }[];
 };
+
+/** A concept as the player shows it, with the pages of the student's file it comes from. */
+export type ConceptCard = {
+  id: string;
+  name: string;
+  lede: string;
+  focusPoints: string[];
+  pageStart: number | null;
+  pageEnd: number | null;
+};
+
+/** A session to study tonight: everything the player needs, so it never has to ask the network mid-session (§8c). */
+export type TonightRow = typeof sessionBlock.$inferSelect & {
+  sectionTitle: string;
+  sectionPageStart: number | null;
+  sectionPageEnd: number | null;
+  fileName: string | null;
+  topicId: string;
+  topicName: string;
+  topicKind: string;
+  deadline: string;
+  concepts: ConceptCard[];
+};
+
+/** A session and its owner, to check before marking it done. */
+export type OwnedSession = { id: string; on: string; completedAt: Date | null; completedOn: string | null };
 
 /**
  * Plans and their sessions. A plan belongs to a topic, so callers check
@@ -64,24 +90,91 @@ export function createPlanRepository(db: Database) {
         .where(eq(sessionBlock.planId, planId))
         .orderBy(asc(sessionBlock.on), asc(sessionBlock.sortOrder));
 
-      const sectionIds = [...new Set(rows.map((r) => r.session.sectionId))];
-      const concepts = sectionIds.length
-        ? await db
-            .select({ id: concept.id, name: concept.name, sectionId: concept.sectionId })
-            .from(concept)
-            .where(inArray(concept.sectionId, sectionIds))
-            .orderBy(asc(concept.sectionId), asc(concept.sortOrder))
-        : [];
-      const bySection = Map.groupBy(concepts, (c) => c.sectionId);
+      const covers = await coveredConcepts(rows.map((r) => r.session));
+      return rows.map(({ session, sectionTitle, fileName }) => ({
+        ...session,
+        sectionTitle,
+        fileName,
+        concepts: covers(session).map(({ id, name }) => ({ id, name })),
+      }));
+    },
 
-      return rows.map(({ session, sectionTitle, fileName }) => {
-        const all = bySection.get(session.sectionId) ?? [];
-        const covered =
-          session.type === "learn" && session.firstConcept !== null && session.lastConcept !== null
-            ? all.slice(session.firstConcept, session.lastConcept + 1)
-            : all;
-        return { ...session, sectionTitle, fileName, concepts: covered.map(({ id, name }) => ({ id, name })) };
-      });
+    /**
+     * What the student has to study on `today`, across every topic of theirs
+     * whose deadline is still ahead: tonight's sessions, and sessions from
+     * earlier nights left undone (a missed night is carried, not dropped,
+     * §2). Night by night, the nearer deadline first, then in plan order.
+     */
+    async tonight(userId: string, today: string): Promise<TonightRow[]> {
+      const rows = await db
+        .select({
+          session: sessionBlock,
+          sectionTitle: section.title,
+          sectionPageStart: section.pageStart,
+          sectionPageEnd: section.pageEnd,
+          fileName: material.fileName,
+          topicId: topic.id,
+          topicName: topic.name,
+          topicKind: topic.kind,
+          deadline: topic.deadline,
+        })
+        .from(sessionBlock)
+        .innerJoin(plan, eq(plan.id, sessionBlock.planId))
+        .innerJoin(topic, eq(topic.id, plan.topicId))
+        .innerJoin(section, eq(section.id, sessionBlock.sectionId))
+        .innerJoin(material, eq(material.id, section.materialId))
+        .where(
+          and(
+            eq(topic.userId, userId),
+            gt(topic.deadline, today),
+            or(eq(sessionBlock.on, today), and(lt(sessionBlock.on, today), isNull(sessionBlock.completedAt))),
+          ),
+        )
+        .orderBy(asc(sessionBlock.on), asc(topic.deadline), asc(topic.id), asc(sessionBlock.sortOrder));
+
+      const covers = await coveredConcepts(rows.map((r) => r.session));
+      return rows.map(({ session, ...rest }) => ({ ...session, ...rest, concepts: covers(session) }));
+    },
+
+    /** The session if it's on a plan of one of the student's topics. */
+    async findOwnedSession(userId: string, sessionId: string): Promise<OwnedSession | undefined> {
+      const [row] = await db
+        .select({
+          id: sessionBlock.id,
+          on: sessionBlock.on,
+          completedAt: sessionBlock.completedAt,
+          completedOn: sessionBlock.completedOn,
+        })
+        .from(sessionBlock)
+        .innerJoin(plan, eq(plan.id, sessionBlock.planId))
+        .innerJoin(topic, eq(topic.id, plan.topicId))
+        .where(and(eq(sessionBlock.id, sessionId), eq(topic.userId, userId)))
+        .limit(1);
+      return row;
+    },
+
+    /**
+     * Marks the session done, once: a second call, a replay from a phone
+     * that was offline, leaves the first record as it was. Returns the
+     * session as it now stands.
+     */
+    async complete(sessionId: string, completedOn: string, at: Date): Promise<OwnedSession> {
+      await db
+        .update(sessionBlock)
+        .set({ completedAt: at, completedOn })
+        .where(and(eq(sessionBlock.id, sessionId), isNull(sessionBlock.completedAt)));
+      const [row] = await db
+        .select({
+          id: sessionBlock.id,
+          on: sessionBlock.on,
+          completedAt: sessionBlock.completedAt,
+          completedOn: sessionBlock.completedOn,
+        })
+        .from(sessionBlock)
+        .where(eq(sessionBlock.id, sessionId))
+        .limit(1);
+      if (!row) throw new Error("session_block row vanished while being completed");
+      return row;
     },
 
     /**
@@ -113,6 +206,47 @@ export function createPlanRepository(db: Database) {
       return { days, deadlines };
     },
   };
+
+  /**
+   * The concepts each session covers, in the section's order: a Learn
+   * session its own slice, a Review (or a section with no concepts) all of
+   * them.
+   */
+  async function coveredConcepts(sessions: readonly (typeof sessionBlock.$inferSelect)[]) {
+    const sectionIds = [...new Set(sessions.map((s) => s.sectionId))];
+    const concepts = sectionIds.length
+      ? await db
+          .select({
+            id: concept.id,
+            name: concept.name,
+            lede: concept.lede,
+            focusPoints: concept.focusPoints,
+            pageStart: concept.pageStart,
+            pageEnd: concept.pageEnd,
+            sectionId: concept.sectionId,
+          })
+          .from(concept)
+          .where(inArray(concept.sectionId, sectionIds))
+          .orderBy(asc(concept.sectionId), asc(concept.sortOrder))
+      : [];
+    const bySection = Map.groupBy(concepts, (c) => c.sectionId);
+
+    return (session: typeof sessionBlock.$inferSelect): ConceptCard[] => {
+      const all = bySection.get(session.sectionId) ?? [];
+      const covered =
+        session.type === "learn" && session.firstConcept !== null && session.lastConcept !== null
+          ? all.slice(session.firstConcept, session.lastConcept + 1)
+          : all;
+      return covered.map((c) => ({
+        id: c.id,
+        name: c.name,
+        lede: c.lede,
+        focusPoints: c.focusPoints,
+        pageStart: c.pageStart,
+        pageEnd: c.pageEnd,
+      }));
+    };
+  }
 }
 
 export type PlanRepository = ReturnType<typeof createPlanRepository>;

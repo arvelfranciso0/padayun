@@ -13,6 +13,7 @@ import { errorMessage } from '@/lib/api';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
+import { forgetOtherTonights } from '@/data/tonight';
 import { forgetOtherUsers } from '@/lib/picked-files';
 
 /**
@@ -61,6 +62,8 @@ export default function Account() {
     clearProfileEdits();
     // Files picked but never uploaded go too: the next person on this phone mustn't find them.
     await forgetOtherUsers(undefined);
+    // So does tonight's copy, kept for studying offline.
+    await forgetOtherTonights(undefined);
     router.replace('/login');
   };
 

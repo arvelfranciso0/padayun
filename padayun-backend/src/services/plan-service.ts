@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { addDays, utcDate } from "../lib/calendar-date.js";
 import { HttpError } from "../lib/http-error.js";
 import type { AnalysisRepository, SectionRow } from "../repositories/analysis-repository.js";
-import type { PlanRepository, PlanRow, SessionRow } from "../repositories/plan-repository.js";
+import type { OwnedSession, PlanRepository, PlanRow, SessionRow, TonightRow } from "../repositories/plan-repository.js";
 import type { TopicRepository, TopicRow } from "../repositories/topic-repository.js";
 import { MINUTES_PER_NIGHT } from "../db/schema/index.js";
 import { type PlanSection, schedule } from "../scheduler/schedule.js";
@@ -11,6 +11,8 @@ import { DEADLINE_SLACK_DAYS } from "./topic-service.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const notFound = () => new HttpError(404, "not_found", "We couldn’t find that topic.");
+const sessionNotFound = () =>
+  new HttpError(404, "not_found", "We couldn’t find that session. The plan may have been rebuilt since.");
 
 /** The longest calendar range one request may ask for: a six-week month grid, with room to spare. */
 export const CALENDAR_MAX_DAYS = 93;
@@ -135,6 +137,36 @@ export function createPlanService({
         saved.restWeekdays.join() !== row.restWeekdays.join() ||
         saved.sectionsKey !== sectionsKey(kept);
       return { ...saved, stale, sessions: await plans.sessions(saved.id) };
+    },
+
+    /**
+     * What to study on the student's `today`: tonight's sessions and any
+     * left undone from earlier nights, across every topic still ahead,
+     * each with its concept cards in full.
+     */
+    async tonight(userId: string, today: string): Promise<TonightRow[]> {
+      checkToday(today);
+      return plans.tonight(userId, today);
+    },
+
+    /**
+     * Records that the student finished a session, on `doneOn`, their own
+     * date when they did. A phone that was offline sends it later, so
+     * `doneOn` may be days ago; it can't be before the session's night or
+     * after the server's tomorrow. Finishing twice keeps the first record,
+     * so a replayed request can't count a session twice (§8c).
+     */
+    async complete(userId: string, sessionId: string, doneOn: string): Promise<OwnedSession> {
+      const owned = UUID.test(sessionId) ? await plans.findOwnedSession(userId, sessionId) : undefined;
+      if (!owned) throw sessionNotFound();
+      if (owned.completedAt) return owned;
+      if (doneOn > addDays(utcDate(now()), DEADLINE_SLACK_DAYS)) {
+        throw new HttpError(400, "bad_today", "Your device’s date looks wrong. Check it’s set to today, then try again.");
+      }
+      if (doneOn < owned.on) {
+        throw new HttpError(409, "session_not_yet", "This session is planned for a later night. It opens on its night.");
+      }
+      return plans.complete(owned.id, doneOn, now());
     },
 
     /** The student's workload night by night between two dates, across every topic, and the deadlines in that range. */

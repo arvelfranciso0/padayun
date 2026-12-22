@@ -261,7 +261,7 @@ function StudyNight({
           label={SESSION_LABEL[s.type]}
           labelColor={p[SessionTypeColor[SESSION_LABEL[s.type]]]}
           text={[sessionTitle(s), partLabel(s)].filter(Boolean).join(' · ')}
-          aside={`${s.minutes} min`}
+          aside={s.completedOn ? `${s.minutes} min · done` : `${s.minutes} min`}
         />
       ))}
     </AccordionCard>

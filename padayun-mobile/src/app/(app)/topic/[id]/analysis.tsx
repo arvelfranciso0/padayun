@@ -139,6 +139,7 @@ export default function Analysis() {
   const reading = analysis.data.summary.inProgress;
   const existing = plan.data;
   const unchanged = existing && !existing.stale && shown === saved;
+  const finished = existing ? existing.sessions.filter((s) => s.completedOn).length : 0;
   const openPlan = () => router.push({ pathname: '/topic/[id]/plan', params: { id } });
   /** Saves minutes still waiting on the stepper's pause first, so the plan is built with what's on screen. */
   const buildPlan = async () => {
@@ -223,6 +224,12 @@ export default function Analysis() {
         {existing?.stale && !build.isPending ? (
           <Txt size={13} lh={19} color={p.dim}>
             Your minutes, rest days or sections have changed since this plan was built. Rebuild it to plan with what&apos;s here now.
+          </Txt>
+        ) : null}
+        {existing && !unchanged && finished > 0 && !build.isPending ? (
+          // Until the feedback loop (milestone 9) knows what's been learned, a rebuild starts over: say so before it happens.
+          <Txt size={13} lh={19} color={p.dim}>
+            {`A rebuild plans every kept section again from tonight. The ${finished === 1 ? 'session' : `${finished} sessions`} you've finished won't carry over.`}
           </Txt>
         ) : null}
         {build.isError ? (

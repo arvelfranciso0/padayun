@@ -348,6 +348,178 @@ describe.skipIf(!url)("plans", () => {
       const { default: supertest } = await import("supertest");
       expect((await supertest(app).get("/api/calendar").query({ from: TODAY, to: TODAY })).status).toBe(401);
       expect((await supertest(app).get(`/api/topics/${topicId}/plan`)).status).toBe(401);
+      expect((await supertest(app).get("/api/tonight").query({ today: TODAY })).status).toBe(401);
+      expect((await supertest(app).post(`/api/sessions/${randomUUID()}/complete`).send({ doneOn: TODAY })).status).toBe(401);
+    });
+  });
+
+  describe("tonight", () => {
+    const YESTERDAY = addDays(TODAY, -1);
+    const tonight = (client: Client = a, today = TODAY) => client.get("/api/tonight").query({ today });
+    const finish = (id: string, client: Client = a, doneOn = TODAY) => client.post(`/api/sessions/${id}/complete`).send({ doneOn });
+
+    it("gives tonight's sessions with every concept card in full, and the pages they come from", async () => {
+      await analysedFile([{ title: "Neurons", minutes: 60, concepts: 3 }]);
+      await database.db.update(concept).set({ lede: "The cell that signals.", focusPoints: ["Dendrites", "Axon"], pageStart: 12, pageEnd: 14 }).where(eq(concept.name, "Neurons 1"));
+      await database.db.update(section).set({ pageStart: 10, pageEnd: 20 });
+      const built = (await build()).body.plan;
+
+      const res = await tonight();
+
+      expect(res.status).toBe(200);
+      expect(res.body.today).toBe(TODAY);
+      expect(res.body.missed).toEqual([]);
+      const planned = built.sessions.filter((s: { on: string }) => s.on === TODAY);
+      expect(res.body.sessions.map((s: { id: string }) => s.id)).toEqual(planned.map((s: { id: string }) => s.id));
+      expect(res.body.sessions[0]).toEqual({
+        id: planned[0].id,
+        on: TODAY,
+        type: "learn",
+        minutes: planned[0].minutes,
+        part: 1,
+        parts: planned[0].parts,
+        completedOn: null,
+        topic: { id: topicId, name: "BIO 101 midterm", kind: "exam", deadline: addDays(TODAY, 14) },
+        section: { id: expect.any(String), title: "Neurons", fileName: "Handout 3.pdf", pages: { start: 10, end: 20 } },
+        concepts: [
+          { id: expect.any(String), name: "Neurons 1", lede: "The cell that signals.", focusPoints: ["Dendrites", "Axon"], pages: { start: 12, end: 14 } },
+          ...planned[0].concepts.slice(1).map((c: { id: string; name: string }) => ({ id: c.id, name: c.name, lede: "x", focusPoints: ["a"], pages: null })),
+        ],
+      });
+    });
+
+    it("carries the sessions of an earlier night left undone, until they're done", async () => {
+      await analysedFile([{ title: "Neurons", minutes: 60 }]);
+      const built = (await build(a, topicId, { today: YESTERDAY })).body.plan;
+      const yesterdays = built.sessions.filter((s: { on: string }) => s.on === YESTERDAY);
+      expect(yesterdays.length).toBeGreaterThan(0);
+
+      const before = (await tonight()).body;
+      expect(before.missed.map((s: { id: string }) => s.id)).toEqual(yesterdays.map((s: { id: string }) => s.id));
+
+      // Done today, a day late: it leaves the missed list, and tonight's stay.
+      expect((await finish(yesterdays[0].id)).status).toBe(200);
+      const after = (await tonight()).body;
+      expect(after.missed.map((s: { id: string }) => s.id)).toEqual(yesterdays.slice(1).map((s: { id: string }) => s.id));
+      expect(after.sessions).toEqual(before.sessions);
+    });
+
+    it("keeps tonight's sessions once done, marked with the day", async () => {
+      await analysedFile([{ title: "Neurons", minutes: 60 }]);
+      await build();
+      const [first] = (await tonight()).body.sessions;
+
+      await finish(first.id);
+
+      const again = (await tonight()).body.sessions;
+      expect(again[0]).toMatchObject({ id: first.id, completedOn: TODAY });
+      expect((await read()).body.plan.sessions[0]).toMatchObject({ id: first.id, completedOn: TODAY });
+    });
+
+    it("runs across topics, the nearer deadline first, and leaves out a topic whose deadline has come", async () => {
+      await analysedFile([{ title: "Neurons", minutes: 60 }]);
+      const soon = await newTopic(a, { name: "CHEM 110 quiz", deadline: addDays(TODAY, 3) });
+      await analysedFile([{ title: "Bonds", minutes: 30 }], soon);
+      const over = await newTopic(a, { name: "Old quiz", deadline: addDays(TODAY, 2) });
+      await analysedFile([{ title: "Gone", minutes: 30 }], over);
+      for (const id of [topicId, soon, over]) expect((await build(a, id)).status).toBe(201);
+      await database.db.update(topic).set({ deadline: TODAY }).where(eq(topic.id, over));
+
+      const names = (await tonight()).body.sessions.map((s: { topic: { name: string } }) => s.topic.name);
+
+      expect(names).toContain("BIO 101 midterm");
+      expect(names).toContain("CHEM 110 quiz");
+      expect(names).not.toContain("Old quiz");
+      expect(names).toEqual([...names.filter((n: string) => n === "CHEM 110 quiz"), ...names.filter((n: string) => n === "BIO 101 midterm")]);
+    });
+
+    it("takes the student's today, within a day of the server's", async () => {
+      for (const today of [undefined, "tonight", addDays(TODAY, 2), addDays(TODAY, -2)]) {
+        const res = await a.get("/api/tonight").query(today === undefined ? {} : { today });
+        expect(res.status, String(today)).toBe(400);
+      }
+    });
+
+    describe("finishing a session", () => {
+      it("records it once: a replay keeps the first record", async () => {
+        await analysedFile([{ title: "Neurons", minutes: 60 }]);
+        const built = (await build(a, topicId, { today: YESTERDAY })).body.plan;
+        const id = built.sessions[0].id;
+
+        const first = await finish(id, a, YESTERDAY);
+        const replays = await Promise.all([finish(id), finish(id), finish(id)]);
+
+        expect(first.status).toBe(200);
+        expect(first.body).toEqual({ session: { id, on: YESTERDAY, completedOn: YESTERDAY } });
+        for (const res of replays) expect(res.body).toEqual(first.body);
+        const [row] = await database.db.select().from(sessionBlock).where(eq(sessionBlock.id, id));
+        expect(row).toMatchObject({ completedOn: YESTERDAY, completedAt: expect.any(Date) });
+      });
+
+      it("ends with one record when the same session is finished twice at once", async () => {
+        await analysedFile([{ title: "Neurons", minutes: 60 }]);
+        const built = (await build(a, topicId, { today: YESTERDAY })).body.plan;
+        const id = built.sessions[0].id;
+
+        const results = await Promise.all([finish(id, a, YESTERDAY), finish(id, a, TODAY)]);
+
+        expect(results.map((r) => r.status)).toEqual([200, 200]);
+        expect(results[0]!.body).toEqual(results[1]!.body);
+      });
+
+      it("takes a finish sent late from a phone that was offline", async () => {
+        await analysedFile([{ title: "Neurons", minutes: 60 }]);
+        const built = (await build(a, topicId, { today: YESTERDAY })).body.plan;
+        const id = built.sessions[0].id;
+        // As if the session's night were a week ago, and the phone only now back online.
+        await database.db.update(sessionBlock).set({ on: addDays(TODAY, -7) }).where(eq(sessionBlock.id, id));
+
+        const res = await finish(id, a, addDays(TODAY, -7));
+
+        expect(res.status).toBe(200);
+        expect(res.body.session.completedOn).toBe(addDays(TODAY, -7));
+      });
+
+      it("refuses a session whose night hasn't come, and a date past tomorrow", async () => {
+        await analysedFile([{ title: "Neurons", minutes: 200 }]);
+        const built = (await build()).body.plan;
+        const later = built.sessions.find((s: { on: string }) => s.on > addDays(TODAY, 1));
+        expect(later).toBeDefined();
+
+        const early = await finish(later.id);
+        expect(early.status).toBe(409);
+        expect(early.body.error.code).toBe("session_not_yet");
+
+        const future = await finish(later.id, a, addDays(TODAY, 2));
+        expect(future.status).toBe(400);
+        expect(future.body.error.code).toBe("bad_today");
+
+        const [row] = await database.db.select().from(sessionBlock).where(eq(sessionBlock.id, later.id));
+        expect(row!.completedAt).toBeNull();
+      });
+
+      it("is a 404 for someone else's session, a missing one, or an id that isn't one", async () => {
+        await analysedFile([{ title: "Neurons", minutes: 60 }]);
+        const id = (await build()).body.plan.sessions[0].id;
+
+        for (const res of [await finish(id, b), await finish(randomUUID()), await finish("not-a-uuid")]) {
+          expect(res.status).toBe(404);
+          expect(res.body.error.code).toBe("not_found");
+        }
+        const [row] = await database.db.select().from(sessionBlock).where(eq(sessionBlock.id, id));
+        expect(row!.completedAt).toBeNull();
+        expect((await tonight(b)).body).toEqual({ today: TODAY, sessions: [], missed: [] });
+      });
+
+      it("takes only a real date", async () => {
+        await analysedFile([{ title: "Neurons", minutes: 60 }]);
+        const id = (await build()).body.plan.sessions[0].id;
+
+        for (const body of [{}, { doneOn: "today" }, { doneOn: "2026-02-30" }, { doneOn: TODAY, extra: 1 }]) {
+          const res = await a.post(`/api/sessions/${id}/complete`).send(body);
+          expect(res.status, JSON.stringify(body)).toBe(400);
+        }
+      });
     });
   });
 });

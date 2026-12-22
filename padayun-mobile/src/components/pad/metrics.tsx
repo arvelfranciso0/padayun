@@ -368,12 +368,15 @@ export function SessionCard({
   session,
   source,
   variant = 'card',
+  status,
   onPress,
 }: {
   session: Session;
   /** The picture, when it isn't the session's own section art (a real plan's, from artForSection). */
   source?: ImageSource | number;
   variant?: 'card' | 'row';
+  /** Row only: in place of the arrow, e.g. "Done" (ink) or "Waiting to send" (dim). */
+  status?: { label: string; tone: 'ink' | 'dim' };
   onPress?: () => void;
 }) {
   const p = usePalette();
@@ -398,7 +401,16 @@ export function SessionCard({
               {session.src}
             </Txt>
           </View>
-          <Icon name="forward" size={18} color={p.dim} />
+          {status ? (
+            <View style={{ alignItems: 'center', gap: 2, maxWidth: 72 }}>
+              <Icon name="check" size={18} color={status.tone === 'ink' ? p.ink : p.dim} />
+              <Txt role="mono" size={9.5} color={status.tone === 'ink' ? p.ink : p.dim} style={{ textAlign: 'center' }}>
+                {status.label}
+              </Txt>
+            </View>
+          ) : (
+            <Icon name="forward" size={18} color={p.dim} />
+          )}
         </Card>
       </Pressable>
     );
