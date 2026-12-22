@@ -1,9 +1,9 @@
 {
   // Visit https://aka.ms/tsconfig to read more about this file
   "compilerOptions": {
-    // File Layout
-    "rootDir": "./src",
-    "outDir": "./dist",
+    // File Layout: this config type-checks src and test and emits nothing.
+    // `npm run build` uses tsconfig.build.json, which compiles src alone into dist.
+    "noEmit": true,
 
     // Environment Settings
     // See also https://aka.ms/tsconfig/module
@@ -42,5 +42,5 @@
     "skipLibCheck": true,
     
   },
-    "include": ["src"]
+    "include": ["src", "test", "vitest.config.ts"]
 }

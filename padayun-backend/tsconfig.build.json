@@ -1,0 +1,10 @@
+{
+  // Compiles the server into dist. Tests and tooling are left out.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "./src",
+    "outDir": "./dist"
+  },
+  "include": ["src"]
+}

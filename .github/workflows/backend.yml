@@ -39,11 +39,14 @@ jobs:
       - run: npm ci
 
       - name: Type-check
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
-      # Add once vitest lands (CLAUDE.md §4); `npm test` currently exits 1 by design.
-      # - name: Test
-      #   run: npm test
+      - name: Test
+        run: npm test
+
+      # Compiles src into dist exactly as a deploy would.
+      - name: Build
+        run: npm run build
 
       # Deploy goes here once a host is chosen, gated to pushes on main:
       # - if: github.event_name == 'push' && github.ref == 'refs/heads/main'

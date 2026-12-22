@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+
+import { parseEnv } from "../src/config/env.js";
+
+describe("parseEnv", () => {
+  it("fills in safe defaults", () => {
+    const env = parseEnv({});
+
+    expect(env).toEqual({
+      NODE_ENV: "development",
+      PORT: 3000,
+      LOG_LEVEL: "info",
+      CORS_ORIGINS: [],
+      TRUST_PROXY: 0,
+    });
+  });
+
+  it("splits and trims the CORS allowlist", () => {
+    const env = parseEnv({ CORS_ORIGINS: " http://localhost:8081 , https://app.example.com " });
+
+    expect(env.CORS_ORIGINS).toEqual(["http://localhost:8081", "https://app.example.com"]);
+  });
+
+  it("refuses a wildcard origin", () => {
+    expect(() => parseEnv({ CORS_ORIGINS: "*" })).toThrow(/CORS_ORIGINS/);
+  });
+
+  it("names every bad setting at once", () => {
+    expect(() => parseEnv({ PORT: "eighty", NODE_ENV: "staging" })).toThrow(/PORT[\s\S]*NODE_ENV|NODE_ENV[\s\S]*PORT/);
+  });
+});

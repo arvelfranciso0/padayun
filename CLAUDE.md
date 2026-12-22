@@ -114,7 +114,7 @@ Never invent a colour. If it isn't here, check `Padayon.dc.html` (see §10).
 
 `padayun-backend` — Express 5 + TypeScript, layered `routes → services → repositories`.
 
-> **First thing to reconcile:** `package.json` says `"type": "commonjs"` while `tsconfig.json` says `"module": "nodenext"` with `verbatimModuleSyntax`. Those disagree. `src/index.ts` is currently empty, so this is a free decision — but it has to be made before the first import is written.
+> **Module system (decided):** ES modules. `package.json` has `"type": "module"` and `tsconfig.json` uses `"module": "nodenext"` with `verbatimModuleSyntax`, so relative imports carry a `.js` extension (`./app.js`). `src/app.ts` builds the app (tests drive it with supertest); `src/index.ts` only listens. `tsconfig.json` type-checks `src` and `test` without emitting; `tsconfig.build.json` compiles `src` into `dist`.
 
 ### Libraries to reach for
 
