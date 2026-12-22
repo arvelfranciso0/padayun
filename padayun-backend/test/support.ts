@@ -1,4 +1,7 @@
-import { createAuth } from "../src/auth/index.js";
+import request from "supertest";
+
+import type { createApp } from "../src/app.js";
+import { APP_ORIGIN, createAuth } from "../src/auth/index.js";
 import type { Database } from "../src/db/index.js";
 import { createDatabase } from "../src/db/index.js";
 import type { Email, Mailer } from "../src/lib/mailer.js";
@@ -45,4 +48,37 @@ export function testAuth(db: Database, mailer: Mailer) {
  */
 export function offlineAuth() {
   return testAuth(createDatabase("postgresql://localhost:1/none").db, captureMailer().mailer);
+}
+
+/** What the Expo client sends with every auth request (@better-auth/expo). */
+export const FROM_APP = { "expo-origin": APP_ORIGIN };
+
+/** A password that passes the strength rules, for accounts made by signedIn(). */
+export const TEST_PASSWORD = ["topics", "2027"].join("-");
+
+/**
+ * A client signed in as a new, verified account, the way the app gets there:
+ * sign up, then enter the emailed code with the password (see the verify step
+ * in src/auth). The returned agent keeps the session cookie.
+ */
+export async function signedIn(
+  app: ReturnType<typeof createApp>,
+  mail: ReturnType<typeof captureMailer>,
+  email: string,
+  name = "Test Student",
+) {
+  const signUp = await request(app)
+    .post("/api/auth/sign-up/email")
+    .set(FROM_APP)
+    .send({ name, email, password: TEST_PASSWORD });
+  if (signUp.status !== 200) throw new Error(`sign-up for ${email} answered ${signUp.status}`);
+
+  const agent = request.agent(app);
+  const verified = await agent
+    .post("/api/auth/email-otp/verify-email")
+    .set(FROM_APP)
+    .send({ email, otp: mail.codeFor(email), password: TEST_PASSWORD });
+  if (verified.status !== 200) throw new Error(`verifying ${email} answered ${verified.status}`);
+
+  return agent;
 }
