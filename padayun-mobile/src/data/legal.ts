@@ -30,18 +30,18 @@ export const PRIVACY: LegalDoc = {
           bullets: [
             'Account: your name, email, and the name Home greets you with. If you sign in with Google or Apple, we receive your name and email from them.',
             'Your plan: topics, deadlines, sections, sessions, confidence ratings, rest days and minutes a night.',
-            'Materials you send for analysis: the files, and the sections and concepts we extract from them.',
+            'Materials you upload: the files, and, for those you send for analysis, the sections and concepts we extract from them.',
             'Subscription: whether you have Plus and when it renews. Payment is handled by the App Store or Google Play; we never see your card details.',
             'Support emails you send us.',
           ],
         },
-        'Your profile photo and any file you add but don’t send for analysis stay on your phone.',
+        'Your profile photo and any file you add but don’t upload stay on your phone.',
       ],
     },
     {
       heading: 'How analysis works',
       blocks: [
-        'Adding a file keeps it on your phone. Sending it for analysis is a separate step you take for each file. Only then is it uploaded and read by Claude, an AI model made by Anthropic, to find sections and concepts.',
+        'Adding a file keeps it on your phone. Uploading it is a separate step you take for each file: it is then kept on our servers for that topic, and nothing more is done with it. Sending it for analysis is a third step. Only the files you send are read by Claude, an AI model made by Anthropic, to find sections and concepts.',
         'We treat your materials as yours: they are used only to build and adapt your plan.',
       ],
     },

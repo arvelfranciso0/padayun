@@ -142,6 +142,8 @@ services:
       MAIL_FROM: ${MAIL_FROM:-Padayon <no-reply@padayon.test>}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379
+      # The Claude key is for the worker alone (§6), even when it sits in .env.
+      ANTHROPIC_API_KEY: ""
       S3_ENDPOINT: http://s3:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
       S3_FORCE_PATH_STYLE: "true"

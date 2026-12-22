@@ -71,13 +71,19 @@ function TopicScreen({ topic }: { topic: TopicView }) {
   ) : (
     <PrimaryButton
       label={
-        topic.stage === 'analysing'
-          ? 'See what is being read'
-          : topic.stage === 'uploaded'
-            ? 'See your files'
-            : 'Add materials'
+        topic.stage === 'analysed'
+          ? 'See what we found'
+          : topic.stage === 'analysing'
+            ? 'See what is being read'
+            : topic.stage === 'uploaded'
+              ? 'Analyse your files'
+              : 'Add materials'
       }
-      onPress={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
+      onPress={() =>
+        topic.stage === 'analysed'
+          ? router.push({ pathname: '/topic/[id]/analysis', params: { id: topic.id } })
+          : router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })
+      }
     />
   );
 
@@ -290,16 +296,22 @@ function StageNote({ topic }: { topic: TopicView }) {
   const p = usePalette();
 
   const copy =
-    topic.stage === 'analysing'
+    topic.stage === 'analysed'
+      ? {
+          title: `${filesLabel(topic.analysedCount)} analysed`,
+          body: 'See the sections we found and drop anything that won’t be on the exam. Plans open in the next update.',
+          icon: 'file' as const,
+        }
+      : topic.stage === 'analysing'
       ? {
           title: 'Your files are being read',
-          body: 'Sections and concepts appear here once both readings are mapped. You can leave this screen; it keeps going.',
+          body: `${filesLabel(topic.analysingCount)} still being mapped into sections and concepts. You can leave this screen; it keeps going.`,
           icon: 'file' as const,
         }
       : topic.stage === 'uploaded'
         ? {
             title: `${filesLabel(topic.materialCount)} uploaded`,
-            body: `${topic.materialCount === 1 ? 'It’s kept for this topic and hasn’t' : 'They’re kept for this topic and haven’t'} been analysed. Analysis opens in the next update, and only runs when you ask for it.`,
+            body: `${topic.materialCount === 1 ? 'It’s kept for this topic and hasn’t' : 'They’re kept for this topic and haven’t'} been analysed. Nothing is analysed until you ask.`,
             icon: 'file' as const,
           }
       : topic.stage === 'no-materials'

@@ -42,7 +42,7 @@ const uploadBody = z.strictObject({
 });
 
 /** The fields the app sees, one by one, as for topics. `storageKey` stays on the server. */
-function toJson(row: MaterialRow) {
+export function materialJson(row: MaterialRow) {
   return {
     id: row.id,
     topicId: row.topicId,
@@ -68,20 +68,20 @@ export function materialsRouter({ auth, materials }: { auth: Auth; materials: Ma
 
   router.get("/api/topics/:id/materials", signedIn, async (req, res) => {
     const rows = await materials.list(currentUser(res).id, idParam(req.params));
-    res.json({ materials: rows.map(toJson) });
+    res.json({ materials: rows.map(materialJson) });
   });
 
   /** Step 1 of an upload: a signed URL for exactly this file. */
   router.post("/api/topics/:id/materials", signedIn, async (req, res) => {
     const file = parseOr400(uploadBody, req.body);
     const { material, upload } = await materials.startUpload(currentUser(res).id, idParam(req.params), file);
-    res.status(201).json({ material: toJson(material), upload });
+    res.status(201).json({ material: materialJson(material), upload });
   });
 
   /** Step 3, after the app has sent the bytes: check them and list the file. */
   router.post("/api/materials/:id/uploaded", signedIn, async (req, res) => {
     const row = await materials.confirmUpload(currentUser(res).id, idParam(req.params));
-    res.json({ material: toJson(row) });
+    res.json({ material: materialJson(row) });
   });
 
   /** Every file on every one of the user's topics. The topics stay. */

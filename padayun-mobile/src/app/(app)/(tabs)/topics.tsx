@@ -29,7 +29,7 @@ const MATCH: Record<ViewName, (t: TopicView) => boolean> = {
   All: () => true,
   Planned: (t) => t.stage === 'planned',
   // Files uploaded and waiting, or being read: either way, under way.
-  'In progress': (t) => t.stage === 'analysing' || t.stage === 'uploaded',
+  'In progress': (t) => t.stage === 'analysed' || t.stage === 'analysing' || t.stage === 'uploaded',
   'Needs materials': (t) => t.stage === 'no-materials',
 };
 

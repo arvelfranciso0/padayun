@@ -38,6 +38,19 @@ export function daysBetween(from: CalendarDate, to: CalendarDate): number {
   return Math.round((utc(to) - utc(from)) / DAY_MS);
 }
 
+/**
+ * Nights to study from `from` up to the deadline: every day before it that
+ * isn't a rest weekday. The deadline's own day is the exam, not a study night.
+ */
+export function studyNights(from: CalendarDate, deadline: CalendarDate, restWeekdays: readonly number[]): number {
+  const days = daysBetween(from, deadline);
+  if (days <= 0) return 0;
+  const first = weekday(from);
+  let nights = 0;
+  for (let i = 0; i < days; i++) if (!restWeekdays.includes((first + i) % 7)) nights += 1;
+  return nights;
+}
+
 /** 0 = Sunday, as the API counts rest days. */
 export function weekday(date: CalendarDate): number {
   return new Date(utc(date)).getUTCDay();

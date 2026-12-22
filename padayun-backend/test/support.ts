@@ -199,3 +199,77 @@ export async function signedIn(
 
   return agent;
 }
+
+/**
+ * A real PDF of `pages` pages, each with a line of text, its cross-reference
+ * table computed. `encrypted` adds a standard security handler with a user
+ * password, which pdf.js can't open without it.
+ */
+export function pdfWithPages(pages: number, { encrypted = false }: { encrypted?: boolean } = {}): Uint8Array<ArrayBuffer> {
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", ""];
+  const kids: string[] = [];
+  const font = 3 + pages * 2;
+  for (let i = 0; i < pages; i++) {
+    const content = `BT /F1 12 Tf 72 720 Td (Page ${i + 1} about cells) Tj ET`;
+    kids.push(`${objects.length + 1} 0 R`);
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${objects.length + 2} 0 R /Resources << /Font << /F1 ${font} 0 R >> >> >>`,
+    );
+    objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${pages} >>`;
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  if (encrypted) {
+    const hex = "0123456789abcdef".repeat(4);
+    objects.push(`<< /Filter /Standard /V 1 /R 2 /Length 40 /P -4 /O <${hex}> /U <${hex}> >>`);
+  }
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  const encrypt = encrypted ? ` /Encrypt ${objects.length} 0 R /ID [<${"ab".repeat(16)}> <${"ab".repeat(16)}>]` : "";
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R${encrypt} >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(pdf);
+}
+
+/** A .pptx deck with one slide per entry, each holding that text (an empty string makes a slide with none). */
+export function slidesFile(texts: string[]): Uint8Array<ArrayBuffer> {
+  const ns =
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const slide = (text: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?><p:sld ${ns}><p:cSld><p:spTree>` +
+    (text ? `<p:sp><p:txBody><a:bodyPr/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>` : "") +
+    `</p:spTree></p:cSld></p:sld>`;
+  const rel = (id: string, type: string, target: string) =>
+    `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`;
+  const entries: Record<string, string> = {
+    "[Content_Types].xml":
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+      texts
+        .map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`)
+        .join("") +
+      "</Types>",
+    "_rels/.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel("rId1", "officeDocument", "ppt/presentation.xml")}</Relationships>`,
+    "ppt/presentation.xml": `<?xml version="1.0"?><p:presentation ${ns}><p:sldIdLst>${texts.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join("")}</p:sldIdLst></p:presentation>`,
+    "ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${texts.map((_, i) => rel(`rId${i + 2}`, "slide", `slides/slide${i + 1}.xml`)).join("")}</Relationships>`,
+  };
+  texts.forEach((text, i) => {
+    entries[`ppt/slides/slide${i + 1}.xml`] = slide(text);
+  });
+  return storedZip(entries);
+}
+
+/** Puts bytes at a key the way an upload does (a signed PUT): for tests that need a stored file without the upload flow. */
+export async function putObject(storage: Storage, key: string, bytes: Uint8Array<ArrayBuffer>, contentType: string) {
+  const signed = await storage.signUpload(key, { contentType, contentLength: bytes.length });
+  const res = await sendSigned(signed, bytes);
+  if (!res.ok) throw new Error(`putObject ${key}: ${res.status}`);
+}

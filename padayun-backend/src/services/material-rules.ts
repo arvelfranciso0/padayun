@@ -31,16 +31,18 @@ export const ACCEPTED_TYPES: Record<FileSource, readonly string[]> = {
 const MB = 1024 * 1024;
 
 /**
- * Size caps. 32 MB is the most Claude takes in one PDF (§5); photos are
- * capped lower because a phone photo is a few MB, and anything bigger is
- * almost surely not a photo of notes.
+ * Size caps, by what the file really is. Claude reads a PDF of up to 600
+ * pages inside a 128 MB request, so 32 MB of PDF or slides is room for any
+ * handout. An image has its own limit: 10 MB once base64-encoded, so about
+ * 7.5 MB raw; 7 MB keeps a margin. A phone photo of notes is 2 to 4 MB.
  */
-export const MAX_BYTES: Record<FileSource, number> = {
-  pdf: 32 * MB,
-  slides: 32 * MB,
-  scan_notes: 32 * MB,
-  photo: 10 * MB,
-};
+export const MAX_DOCUMENT_BYTES = 32 * MB;
+export const MAX_IMAGE_BYTES = 7 * MB;
+
+/** The cap for a file of this source, declared or sniffed as `contentType`. */
+export function maxBytes(contentType: string): number {
+  return IMAGES.includes(contentType) ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES;
+}
 
 /** A topic's materials: plenty for one exam, a stop for a runaway loop. */
 export const MAX_MATERIALS_PER_TOPIC = 40;
@@ -107,9 +109,9 @@ export function wrongTypeMessage(source: FileSource, found: string | undefined):
 }
 
 /** The fix for a file over the cap. */
-export function tooBigMessage(source: FileSource): string {
-  const cap = MAX_BYTES[source] / MB;
-  return source === "photo"
+export function tooBigMessage(contentType: string): string {
+  const cap = maxBytes(contentType) / MB;
+  return IMAGES.includes(contentType)
     ? `That photo is over ${cap} MB. Take it again at a lower resolution, or crop it to the notes.`
     : `That file is over ${cap} MB. Split it into parts, or export only the chapters you need.`;
 }

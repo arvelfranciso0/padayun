@@ -199,6 +199,27 @@ export function createStorage(settings: StorageSettings) {
       }
     },
 
+    /**
+     * The whole object at `key`, for the analysis worker, or null if it's
+     * gone. Refuses anything over `maxBytes` before reading it, so a file
+     * can't be larger in storage than the caps it passed.
+     */
+    async read(key: string, { maxBytes }: { maxBytes: number }): Promise<Uint8Array | null> {
+      checkKey(key);
+      try {
+        const found = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        if (!found.Body) return null;
+        if ((found.ContentLength ?? Infinity) > maxBytes) {
+          await found.Body.transformToWebStream().cancel();
+          throw new Error(`${key} is ${found.ContentLength} bytes, over the ${maxBytes} this read allows`);
+        }
+        return await found.Body.transformToByteArray();
+      } catch (err) {
+        if (notFound(err)) return null;
+        throw err;
+      }
+    },
+
     /** Every object under `prefix`, a page at a time: what the nightly sweep checks against the database. */
     async *list(prefix: string): AsyncGenerator<{ key: string; lastModified: Date | undefined }> {
       checkKey(prefix.replace(/\/$/, ""));

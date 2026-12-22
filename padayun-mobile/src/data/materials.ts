@@ -22,7 +22,7 @@ import { topicKeys } from './topics';
  *
  * Three separate steps, never collapsed: picking keeps a file on this device
  * (src/lib/picked-files), uploading sends it to Padayon when the student taps
- * Upload, and analysis is a third consent that arrives in milestone 6.
+ * Upload, and analysis is a third consent (src/data/analysis.ts).
  */
 
 /** The sources that arrive as a file. Link and Paste text come later. */
@@ -39,12 +39,10 @@ export const ACCEPTED_TYPES: Record<FileSource, readonly string[]> = {
   photo: IMAGES,
 };
 const MB = 1024 * 1024;
-export const MAX_BYTES: Record<FileSource, number> = {
-  pdf: 32 * MB,
-  slides: 32 * MB,
-  scan_notes: 32 * MB,
-  photo: 10 * MB,
-};
+/** Photos are capped lower, by what the file is, not where it came from: Claude reads images up to about 7.5 MB. */
+export const MAX_DOCUMENT_BYTES = 32 * MB;
+export const MAX_IMAGE_BYTES = 7 * MB;
+export const maxBytes = (mimeType: string) => (IMAGES.includes(mimeType) ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES);
 
 /** A material as the API sends it. */
 export type ApiMaterial = {
@@ -86,11 +84,10 @@ export function uploadProblem(source: FileSource, mimeType: string, size: number
         : 'That file isn’t a PDF. Export it as a PDF and pick that instead.';
   }
   if (size <= 0) return 'That file is empty. Pick it again.';
-  if (size > MAX_BYTES[source]) {
-    const cap = MAX_BYTES[source] / MB;
-    return source === 'photo'
-      ? `That photo is over ${cap} MB. Take it again at a lower resolution, or crop it to the notes.`
-      : `That file is over ${cap} MB. Split it into parts, or export only the chapters you need.`;
+  if (size > maxBytes(mimeType)) {
+    return IMAGES.includes(mimeType)
+      ? `That photo is over ${MAX_IMAGE_BYTES / MB} MB. Take it again at a lower resolution, or crop it to the notes.`
+      : `That file is over ${MAX_DOCUMENT_BYTES / MB} MB. Split it into parts, or export only the chapters you need.`;
   }
   return undefined;
 }
@@ -99,9 +96,22 @@ const keys = {
   list: (userId: string | undefined, topicId: string) => ['materials', userId ?? 'signed-out', topicId] as const,
 };
 
+/** For other data modules that change a topic's files (asking for analysis). */
+export const materialKeys = keys;
+
+/** How often the file list looks again while a file is being analysed: the one screen that polls (§8c). */
+const STATUS_POLL_MS = 4000;
+/** Whether analysis is still working on this file: waiting for it, reading it, or mapping it. */
+export const isAnalysing = (m: Pick<ApiMaterial, 'status'>) =>
+  m.status === 'queued' || m.status === 'reading' || m.status === 'mapping';
+
 const useUserId = () => authClient.useSession().data?.user.id;
 
-/** A topic's uploaded files, oldest first. Refreshed after the app's own changes and on focus, never on a timer. */
+/**
+ * A topic's uploaded files, oldest first. Refreshed after the app's own
+ * changes and on focus; on a timer only while analysis is reading one of
+ * them (queued → reading → mapping → ready), so the student sees it move.
+ */
 export function useMaterials(topicId: string | undefined) {
   const userId = useUserId();
   return useQuery({
@@ -109,6 +119,7 @@ export function useMaterials(topicId: string | undefined) {
     queryFn: async () =>
       (await api<{ materials: ApiMaterial[] }>(`/api/topics/${encodeURIComponent(topicId!)}/materials`)).materials,
     enabled: !!userId && !!topicId,
+    refetchInterval: (query) => (query.state.data?.some(isAnalysing) ? STATUS_POLL_MS : false),
   });
 }
 

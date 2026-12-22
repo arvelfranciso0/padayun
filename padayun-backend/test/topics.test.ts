@@ -24,6 +24,8 @@ const NOW = new Date();
 const TODAY = utcDate(NOW);
 const IN_A_MONTH = addDays(TODAY, 30);
 const FIELDS = [
+  "analysedCount",
+  "analysingCount",
   "createdAt",
   "deadline",
   "id",

@@ -1,5 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 
 import {
@@ -17,10 +18,12 @@ import {
   Txt,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
+import { useRequestAnalysis } from '@/data/analysis';
 import {
   type ApiMaterial,
   type FileSource,
   fileSize,
+  isAnalysing,
   type Refused,
   useForgetPicked,
   useMaterials,
@@ -30,9 +33,10 @@ import {
   useUploadPicked,
   useUploadProgress,
 } from '@/data/materials';
-import { filesLabel, useTopic } from '@/data/topics';
+import { filesLabel, topicKeys, useTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { ApiError, errorMessage } from '@/lib/api';
+import { authClient } from '@/lib/auth';
 import { goBack } from '@/lib/navigation';
 import { CameraDenied } from '@/lib/pick';
 import { type PickedFile, SendError } from '@/lib/picked-files';
@@ -58,10 +62,14 @@ function problemText(error: unknown): string {
   return error instanceof SendError || error instanceof CameraDenied ? error.message : errorMessage(error);
 }
 
+/** Analysis sends files to a third party: say so, plainly, before the tap that does it (§6). */
+const ANALYSIS_CONSENT =
+  'Analysing sends these files to Claude, Anthropic’s AI, to find their sections and concepts. Only the files listed under Uploaded go; nothing else leaves.';
+
 /**
  * Add materials. Every file shows where it is: on this device, on its way,
- * or uploaded. That is how the privacy promise is kept (CLAUDE.md §8d), so
- * picking, uploading and analysing are three separate taps, never one.
+ * uploaded, or analysed. That is how the privacy promise is kept (CLAUDE.md
+ * §8d), so picking, uploading and analysing are three separate taps, never one.
  */
 export default function Materials() {
   const p = usePalette();
@@ -80,20 +88,49 @@ export default function Materials() {
   const uploaded = materials.data ?? [];
   const onDevice = picked.data ?? [];
   const nothingYet = uploaded.length === 0 && onDevice.length === 0;
+  // Never asked yet. A failed file is asked again from its own row, beside its fix.
+  const toAnalyse = uploaded.filter((m) => m.status === null);
+  const working = uploaded.filter(isAnalysing);
+  const ready = uploaded.filter((m) => m.status === 'ready');
+  const analyse = useRequestAnalysis(id);
+
+  // When the last file finishes, Home and the topic learn of it without waiting for a refocus.
+  const queryClient = useQueryClient();
+  const userId = authClient.useSession().data?.user.id;
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    const now = working.length > 0;
+    if (wasWorking.current && !now) void queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) });
+    wasWorking.current = now;
+  }, [working.length, queryClient, userId]);
+
+  const seeFound = () => router.push({ pathname: '/topic/[id]/analysis', params: { id } });
+
+  const footer =
+    toAnalyse.length > 0 ? (
+      <View style={{ gap: 10 }}>
+        <Txt size={12.5} lh={18} color={p.dim} style={{ textAlign: 'center' }}>
+          {ANALYSIS_CONSENT}
+        </Txt>
+        <PrimaryButton
+          label={analyse.isPending ? 'Sending for analysis' : `Analyse ${filesLabel(toAnalyse.length)}`}
+          disabled={analyse.isPending}
+          onPress={() => analyse.mutate(toAnalyse.map((m) => m.id))}
+        />
+      </View>
+    ) : working.length > 0 ? (
+      <PrimaryButton label={`Analysing ${filesLabel(working.length)}`} disabled />
+    ) : ready.length > 0 ? (
+      <PrimaryButton label="See what we found" onPress={seeFound} />
+    ) : undefined;
 
   const header = (
     <Header title="Add materials" subtitle={title} onBack={() => goBack({ pathname: '/topic/[id]', params: { id } })} />
   );
 
   return (
-    <PageScreen
-      header={header}
-      footer={
-        uploaded.length > 0 ? (
-          // Analysis is the third consent, and it costs money: never folded into Upload (§6).
-          <PrimaryButton label="Analysis opens in the next update" disabled />
-        ) : undefined
-      }>
+    // Analysis is the third consent, and it costs money: never folded into Upload (§6).
+    <PageScreen header={header} footer={footer}>
       <View style={{ gap: 12 }}>
         <SectionHead title="Add from" />
         <ScrollView
@@ -152,6 +189,7 @@ export default function Materials() {
       </View>
 
       {pick.isError ? <Notice text={problemText(pick.error)} onDismiss={() => pick.reset()} /> : null}
+      {analyse.isError ? <Notice text={errorMessage(analyse.error)} onDismiss={() => analyse.reset()} /> : null}
       {refused.length > 0 ? (
         <Notice
           text={refused.map((r) => `${r.name}: ${r.problem}`).join('\n')}
@@ -323,35 +361,82 @@ function PickedRow({ topicId, file }: { topicId: string; file: PickedFile }) {
   );
 }
 
-/** A file Padayon has. Removing it deletes it from the topic and from storage, after a second tap. */
+/** How far along each analysis step is, for the ring: the steps, not a measured percentage. */
+const STEP: Record<'queued' | 'reading' | 'mapping', { share: number; label: string }> = {
+  queued: { share: 0.12, label: 'Waiting to be analysed' },
+  reading: { share: 0.4, label: 'Reading' },
+  mapping: { share: 0.75, label: 'Mapping sections and concepts' },
+};
+
+/** "12 pages", "1 slide". */
+const pagesLabel = (m: ApiMaterial) => {
+  const n = m.pageCount ?? 0;
+  const unit = m.mimeType?.includes('presentationml') ? 'slide' : 'page';
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+};
+
+/**
+ * A file Padayon has, and how far its analysis has got. A failed one shows
+ * the fix and can be asked again. Removing it deletes it from the topic and
+ * from storage, after a second tap.
+ */
 function UploadedRow({ topicId, material }: { topicId: string; material: ApiMaterial }) {
   const p = usePalette();
   const remove = useRemoveMaterial(topicId);
+  const retry = useRequestAnalysis(topicId);
   const [confirming, setConfirming] = useState(false);
   const name = material.fileName ?? 'Untitled file';
+  const size = material.sizeBytes ? fileSize(material.sizeBytes) : '';
+  const status = material.status;
+  const failed = status === 'failed';
+  const step = status === 'queued' || status === 'reading' || status === 'mapping' ? STEP[status] : undefined;
+
+  const meta =
+    status === 'ready'
+      ? `Analysed · ${pagesLabel(material)}`
+      : failed
+        ? 'Couldn’t analyse this file'
+        : step
+          ? step.label
+          : `Uploaded · ${size} · not analysed`;
 
   return (
-    <Card style={{ borderRadius: Radius.md, padding: 14, gap: 10 }}>
+    <Card style={{ borderRadius: Radius.md, padding: 14, gap: 10, backgroundColor: failed ? p.flareSoft : p.card }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-        <View
-          style={{
-            width: 44,
-            height: 44,
-            borderRadius: 22,
-            backgroundColor: p.soft,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}>
-          <Icon name="check" size={18} color={p.ink} />
-        </View>
+        {step ? (
+          <ProgressRing value={step.share} size={44} stroke={4} color={p.ink}>
+            <Icon name="file" size={18} color={p.dim} />
+          </ProgressRing>
+        ) : (
+          <View
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              backgroundColor: failed ? 'transparent' : p.soft,
+              borderWidth: failed ? 1 : 0,
+              borderColor: p.flare,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <Icon name={failed ? 'close' : 'check'} size={18} color={failed ? p.flare : p.ink} />
+          </View>
+        )}
         <View style={{ flex: 1, gap: 3 }}>
           <Txt role="bodySemi" size={14} numberOfLines={1}>
             {name}
           </Txt>
-          <Txt role="mono" size={10.5} color={p.ink}>
-            {`Uploaded · ${material.sizeBytes ? fileSize(material.sizeBytes) : ''} · not analysed`}
+          <Txt role="mono" size={10.5} color={failed ? p.flare : step ? p.dim : p.ink}>
+            {meta}
           </Txt>
         </View>
+        {failed ? (
+          <RowButton
+            label={retry.isPending ? 'Sending' : 'Try again'}
+            onPress={() => retry.mutate([material.id])}
+            disabled={retry.isPending}
+          />
+        ) : null}
         {!confirming ? (
           <Pressable
             onPress={() => setConfirming(true)}
@@ -376,6 +461,16 @@ function UploadedRow({ topicId, material }: { topicId: string; material: ApiMate
             <GhostButton label="Keep it" onPress={() => setConfirming(false)} style={COMPACT} />
           </View>
         </View>
+      ) : null}
+      {failed && material.failMessage ? (
+        <Txt size={13} lh={18}>
+          {material.failMessage}
+        </Txt>
+      ) : null}
+      {retry.isError ? (
+        <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert">
+          {errorMessage(retry.error)}
+        </Txt>
       ) : null}
       {remove.isError ? (
         <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert">

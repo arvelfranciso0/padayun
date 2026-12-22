@@ -33,9 +33,14 @@ export const SECTION_ART = {
 export type SectionArtKey = keyof typeof SECTION_ART;
 
 /** "Nervous system" → the nervous art. Anything unmatched falls back to the topic cover. */
+/**
+ * A picture for a section, by the first word of its title. Titles can come
+ * from a student's file (via analysis), so the word is only ever a lookup
+ * key in this table, never anything inherited from Object (§6).
+ */
 export function artForSection(name: string) {
-  const key = name.toLowerCase().split(' ')[0] as SectionArtKey;
-  return SECTION_ART[key] ?? COVERS['human-body'];
+  const key = name.toLowerCase().split(' ')[0] ?? '';
+  return Object.hasOwn(SECTION_ART, key) ? SECTION_ART[key as SectionArtKey] : COVERS['human-body'];
 }
 
 /** Each topic kind gets a stock cover, so the Create wizard can show a picture per kind. */

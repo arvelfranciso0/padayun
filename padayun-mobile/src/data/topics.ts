@@ -34,6 +34,10 @@ export type ApiTopic = {
   restWeekdays: number[];
   /** Uploaded files. 0 means the topic still needs materials. */
   materialCount: number;
+  /** Files analysis has finished with. */
+  analysedCount: number;
+  /** Files waiting to be analysed or being analysed now. */
+  analysingCount: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -101,11 +105,33 @@ export function useCreateTopic() {
   });
 }
 
+/** Changes a topic's settings. The deadline isn't one of them: it never moves (CLAUDE.md §2). */
+export function useUpdateTopic(id: string) {
+  const userId = useUserId();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (changes: Partial<Pick<ApiTopic, 'minutesPerNight' | 'restWeekdays' | 'name' | 'kind'>>) =>
+      (await api<{ topic: ApiTopic }>(`/api/topics/${encodeURIComponent(id)}`, { method: 'PATCH', body: changes })).topic,
+    onSuccess: async (topic) => {
+      queryClient.setQueryData(keys.one(userId, topic.id), topic);
+      await queryClient.invalidateQueries({ queryKey: keys.list(userId), exact: true });
+    },
+  });
+}
+
 /**
  * Where a topic is in the loop. Only `planned` topics have nights to show;
  * the others say plainly where they are instead of showing a fake plan.
  */
-export type TopicStage = 'planned' | 'analysing' | 'uploaded' | 'no-materials';
+export type TopicStage = 'planned' | 'analysed' | 'analysing' | 'uploaded' | 'no-materials';
+
+/** The stage a topic's files put it in, and the line Home shows for it. Plans are milestone 7. */
+function stageOf(topic: ApiTopic): { stage: TopicStage; note: string } {
+  if (topic.analysingCount > 0) return { stage: 'analysing', note: `Analysing ${filesLabel(topic.analysingCount)}` };
+  if (topic.analysedCount > 0) return { stage: 'analysed', note: `${filesLabel(topic.analysedCount)} analysed` };
+  if (topic.materialCount > 0) return { stage: 'uploaded', note: `${filesLabel(topic.materialCount)} · not analysed yet` };
+  return { stage: 'no-materials', note: 'No materials yet' };
+}
 
 /** What the screens show for a topic, worked out from the API's fields and today's date. */
 export type TopicView = {
@@ -125,6 +151,9 @@ export type TopicView = {
   stage: TopicStage;
   /** Uploaded files. */
   materialCount: number;
+  /** Files analysed, and files being analysed now. */
+  analysedCount: number;
+  analysingCount: number;
   note: string;
   blurb: string;
   minutesPerNight: number;
@@ -147,11 +176,10 @@ export function viewTopic(topic: ApiTopic, now: CalendarDate = today()): TopicVi
     daysLabel: days < 0 ? 'Passed' : days === 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`,
     urgent: days <= 14,
     cover: KIND_COVER[kindLabel] ?? 'human-body',
-    // Analysis is milestone 6 and plans milestone 7: until then a topic either
-    // has uploaded files waiting to be analysed, or none yet.
-    stage: topic.materialCount > 0 ? 'uploaded' : 'no-materials',
+    ...stageOf(topic),
     materialCount: topic.materialCount,
-    note: topic.materialCount > 0 ? `${filesLabel(topic.materialCount)} · not analysed yet` : 'No materials yet',
+    analysedCount: topic.analysedCount,
+    analysingCount: topic.analysingCount,
     blurb: `${topic.minutesPerNight} minutes a night, ${restDays(topic.restWeekdays)}. Add your handouts, slides or notes and the plan is built from them. The deadline stays on ${when}.`,
     minutesPerNight: topic.minutesPerNight,
     progress: 0,

@@ -1,7 +1,8 @@
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/index.js";
-import { env, requireAuthSettings, requireDatabaseUrl, requireStorageSettings } from "./config/env.js";
+import { env, requireAuthSettings, requireDatabaseUrl, requireRedisUrl, requireStorageSettings } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
+import { createAnalysisQueue, redisConnection } from "./jobs/queues.js";
 import { logger } from "./lib/logger.js";
 import { mailerFor } from "./lib/mailer.js";
 import { createStorage } from "./lib/storage.js";
@@ -19,7 +20,15 @@ const auth = createAuth({
   mailer,
   storage,
 });
-const app = createApp({ checks: { database: database.ping, storage: storage.ping }, auth, db: database.db, storage });
+// The API only adds analysis jobs; the worker runs them and holds the Claude key (§6).
+const analysisQueue = createAnalysisQueue(redisConnection(requireRedisUrl(env)));
+const app = createApp({
+  checks: { database: database.ping, storage: storage.ping },
+  auth,
+  db: database.db,
+  storage,
+  analysisQueue,
+});
 
 const server = app.listen(env.PORT, (error) => {
   if (error) {
@@ -39,8 +48,7 @@ function shutdown(signal: NodeJS.Signals) {
   logger.info({ signal }, "shutting down");
   server.close(() => {
     storage.close();
-    database
-      .close()
+    Promise.all([analysisQueue.close(), database.close()])
       .catch((err: unknown) => logger.error({ err }, "closing the database pool failed"))
       .finally(() => process.exit(0));
   });

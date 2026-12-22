@@ -12,7 +12,15 @@ import { type ConnectionOptions, Queue } from "bullmq";
 /** Housekeeping on a schedule. */
 export const MAINTENANCE = "maintenance";
 
+/** Analysing uploaded materials with Claude (CLAUDE.md §5): one job per file. */
+export const ANALYSIS = "analysis";
+
 /** The jobs each queue runs, by name, with the data each one takes. */
+export type AnalysisJobs = {
+  /** `requestedAt` (ISO) names the consent the job is for: a stale job changes nothing. */
+  "analyse-material": { materialId: string; requestedAt: string };
+};
+
 export type MaintenanceJobs = {
   "purge-expired": Record<string, never>;
   "sweep-materials": Record<string, never>;
@@ -60,3 +68,20 @@ export const DEFAULT_JOB_OPTIONS = {
 export function createMaintenanceQueue(connection: ConnectionOptions, prefix?: string) {
   return new Queue(MAINTENANCE, { connection, ...(prefix && { prefix }), defaultJobOptions: DEFAULT_JOB_OPTIONS });
 }
+
+/**
+ * For adding analysis jobs. A job id per request (BullMQ ids can't hold
+ * ':'), so asking twice for the same consent adds one job, and asking
+ * again after a failure adds a new one.
+ */
+export function createAnalysisQueue(connection: ConnectionOptions, prefix?: string) {
+  return new Queue<AnalysisJobs["analyse-material"], unknown, "analyse-material">(ANALYSIS, {
+    connection,
+    ...(prefix && { prefix }),
+    defaultJobOptions: DEFAULT_JOB_OPTIONS,
+  });
+}
+
+export type AnalysisQueue = ReturnType<typeof createAnalysisQueue>;
+
+export const analysisJobId = (materialId: string, requestedAt: Date) => `${materialId}.${requestedAt.getTime()}`;

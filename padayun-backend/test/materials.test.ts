@@ -11,6 +11,7 @@ import { cleanFileName } from "../src/routes/materials.js";
 import {
   FILE_NAME_MAX,
   incomingKey,
+  MAX_IMAGE_BYTES,
   MAX_MATERIALS_PER_TOPIC,
   MAX_PENDING_UPLOADS,
   MAX_UPLOAD_BYTES_PER_DAY,
@@ -253,6 +254,33 @@ describe.skipIf(!url || !testS3Endpoint)("materials", () => {
       expect(res.body.error.code).toBe("wrong_type");
       expect(await rows()).toEqual([]);
       expect(await keysUnder("users")).toEqual([]);
+    });
+
+    it("holds an image to the image cap, whatever it was declared as", async () => {
+      const big = new Uint8Array(MAX_IMAGE_BYTES + 1);
+      big.set(FILES.png);
+      const { material: row, upload } = await started({
+        sourceType: "scan_notes",
+        fileName: "scan.pdf",
+        contentType: "application/pdf",
+        sizeBytes: big.length,
+      });
+      await sendSigned(upload, big);
+
+      const res = await a.post(`/api/materials/${row.id}/uploaded`).send();
+
+      expect(res.status).toBe(422);
+      expect(res.body.error).toMatchObject({ code: "too_large" });
+      expect(res.body.error.message).toMatch(/photo is over 7 MB/);
+      expect(await rows()).toEqual([]);
+      expect(await keysUnder("users")).toEqual([]);
+    });
+
+    it("refuses a photo over 7 MB before anything is uploaded", async () => {
+      const res = await start(a, { sourceType: "photo", fileName: "a.jpg", contentType: "image/jpeg", sizeBytes: MAX_IMAGE_BYTES + 1 });
+
+      expect(res.status).toBe(413);
+      expect(res.body.error.message).toMatch(/over 7 MB/);
     });
 
     it("tells a zip from slides", async () => {

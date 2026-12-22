@@ -6,18 +6,22 @@ import helmet from "helmet";
 import type { Auth } from "./auth/index.js";
 import { env, type Env } from "./config/env.js";
 import type { Database } from "./db/index.js";
+import type { AnalysisQueue } from "./jobs/queues.js";
 import type { Storage } from "./lib/storage.js";
 import { readAuthBody } from "./middleware/auth-body.js";
 import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
+import { analysisRouter } from "./routes/analysis.js";
 import healthRouter from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
+import { createAnalysisRepository } from "./repositories/analysis-repository.js";
 import { createMaterialRepository } from "./repositories/material-repository.js";
 import { createTopicRepository } from "./repositories/topic-repository.js";
 import { materialsRouter } from "./routes/materials.js";
 import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 import { topicsRouter } from "./routes/topics.js";
+import { createAnalysisService } from "./services/analysis-service.js";
 import { createMaterialService } from "./services/material-service.js";
 import { createTopicService } from "./services/topic-service.js";
 
@@ -42,6 +46,8 @@ export function createApp({
   auth,
   db,
   storage,
+  analysisQueue,
+  analysisBudgetUsd = env.ANALYSIS_USER_DAILY_BUDGET_USD,
   now,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
@@ -59,6 +65,13 @@ export function createApp({
    * material routes aren't mounted, and deleting a topic removes only rows.
    */
   storage?: Storage;
+  /**
+   * Where analysis jobs go, for the worker. index.ts always passes it;
+   * without it (or storage) the analysis routes aren't mounted.
+   */
+  analysisQueue?: AnalysisQueue;
+  /** One student's daily analysis spend cap, in dollars (§7). Tests set a small one. */
+  analysisBudgetUsd?: number;
   /** The clock the services read "today" from. Tests pass a fixed one. */
   now?: () => Date;
 }) {
@@ -97,6 +110,16 @@ export function createApp({
         storage,
       });
       app.use(materialsRouter({ auth, materials }));
+      if (analysisQueue) {
+        const analysis = createAnalysisService({
+          analysis: createAnalysisRepository(db),
+          topics: topicRepository,
+          queue: analysisQueue,
+          budgets: { perUserUsd: analysisBudgetUsd },
+          ...(now && { now }),
+        });
+        app.use(analysisRouter({ auth, analysis }));
+      }
     }
   }
 
