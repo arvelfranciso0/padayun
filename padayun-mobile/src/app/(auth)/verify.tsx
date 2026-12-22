@@ -5,7 +5,7 @@ import { KeyboardAvoidingView, Platform, Pressable, View } from 'react-native';
 import { Header, PageScreen, PrimaryButton, Txt } from '@/components/pad';
 import { AuthField, AuthIntro, Check, PASSWORD_RULES } from '@/components/pad/auth-screen';
 import { CODE_LENGTH, CodeInput, useResendTimer, type CodeInputHandle } from '@/components/pad/code-input';
-import { updateProfile } from '@/data/profile';
+import { useUpdateProfile } from '@/data/profile';
 import { useAfterSignIn } from '@/hooks/use-after-sign-in';
 import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
@@ -40,6 +40,7 @@ export default function Verify() {
   const inputRef = useRef<CodeInputHandle>(null);
   const goIn = useAfterSignIn();
 
+  const updateProfile = useUpdateProfile();
   const [held] = useState(() => heldPasswordFor(email));
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');

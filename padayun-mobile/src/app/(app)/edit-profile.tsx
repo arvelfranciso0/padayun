@@ -6,7 +6,7 @@ import { Alert, KeyboardAvoidingView, Linking, Platform, Pressable, View } from 
 import { Avatar, Header, Icon, PageScreen, PrimaryButton, Txt, type IconName } from '@/components/pad';
 import { AuthField, EMAIL, type TextInputHandle } from '@/components/pad/auth-screen';
 import { Radius } from '@/constants/theme';
-import { updateProfile, useProfile } from '@/data/profile';
+import { useProfile, useUpdateProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
 import { goBack } from '@/lib/navigation';
 
@@ -29,6 +29,7 @@ const CROP: ImagePicker.ImagePickerOptions = {
 export default function EditProfile() {
   const p = usePalette();
   const profile = useProfile();
+  const updateProfile = useUpdateProfile();
 
   const [values, setValues] = useState<Record<Field, string>>({
     name: profile.name,

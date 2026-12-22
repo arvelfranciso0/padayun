@@ -1,5 +1,6 @@
 import { router } from 'expo-router';
-import { Alert, Pressable, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, Platform, Pressable, View } from 'react-native';
 
 import { Avatar, Header, Icon, PageScreen, SettingsGroup, SettingsRow, Txt } from '@/components/pad';
 import { Radius } from '@/constants/theme';
@@ -8,6 +9,7 @@ import { summarise, useNotificationPrefs } from '@/data/notifications';
 import { clearProfileEdits, useProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
+import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
 
 /**
@@ -17,6 +19,8 @@ import { goBack } from '@/lib/navigation';
 export default function Account() {
   const p = usePalette();
   const profile = useProfile();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logOutFailure, setLogOutFailure] = useState<string | null>(null);
   const notifications = useNotificationPrefs();
 
   const onPhone = FILES.length;
@@ -26,13 +30,20 @@ export default function Account() {
   const editProfile = () => router.push('/edit-profile');
 
   // Ends the session on the server. On iOS and Android the Expo client clears
-  // the copy in SecureStore before the request goes out, so offline the phone
-  // is still logged out. Then `replace`: back must not return here.
+  // the copy in SecureStore before the request goes out, so even offline the
+  // phone no longer holds a way back in. The server copy then lapses at its
+  // expiry. On web the browser keeps the cookie and only the server can clear
+  // it, so a failed sign-out there must not look like a logout: stay here and
+  // say so. Then `replace`: back must not return here.
   const logOut = async () => {
-    try {
-      await authClient.signOut();
-    } catch {
-      // Unreachable server: the Expo client has already cleared the stored session.
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setLogOutFailure(null);
+    const error = await attempt(() => authClient.signOut());
+    setLoggingOut(false);
+    if (error && Platform.OS === 'web') {
+      setLogOutFailure(`You’re still logged in. ${authMessage(error)}`);
+      return;
     }
     clearProfileEdits();
     router.replace('/login');
@@ -162,7 +173,9 @@ export default function Account() {
 
       <Pressable
         onPress={logOut}
+        disabled={loggingOut}
         accessibilityRole="button"
+        accessibilityState={{ busy: loggingOut }}
         style={({ pressed }) => ({
           marginHorizontal: 20,
           borderRadius: Radius.pill,
@@ -178,9 +191,19 @@ export default function Account() {
         })}>
         <Icon name="logout" size={20} color={p.text} />
         <Txt role="display" size={15.5}>
-          Log out
+          {loggingOut ? 'Logging out…' : 'Log out'}
         </Txt>
       </Pressable>
+      {logOutFailure ? (
+        <Txt
+          size={13}
+          lh={18}
+          color={p.flare}
+          accessibilityLiveRegion="polite"
+          style={{ marginHorizontal: 28, marginTop: -8, textAlign: 'center' }}>
+          {logOutFailure}
+        </Txt>
+      ) : null}
 
       <Pressable
         onPress={() => router.push('/delete-account')}
