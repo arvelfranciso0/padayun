@@ -2,9 +2,11 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
+import { offlineAuth } from "./support.js";
 
 const config = { CORS_ORIGINS: ["http://localhost:8081"], TRUST_PROXY: 0 };
-const app = createApp({ config, checks: { database: async () => {} } });
+const auth = offlineAuth();
+const app = createApp({ config, checks: { database: async () => {} }, auth });
 
 describe("GET /health", () => {
   it("answers ok with uptime and a timestamp", async () => {
@@ -34,6 +36,7 @@ describe("GET /ready", () => {
   it("answers 503 when the database is down, without leaking why", async () => {
     const down = createApp({
       config,
+      auth,
       checks: {
         database: async () => {
           throw new Error("connect ECONNREFUSED 10.0.0.5:5432 password=hunter2");
@@ -74,6 +77,15 @@ describe("CORS", () => {
     const res = await request(app).get("/health");
 
     expect(res.status).toBe(200);
+  });
+});
+
+describe("auth wiring", () => {
+  it("refuses GET /api/me without a session, in the API's error shape", async () => {
+    const res = await request(app).get("/api/me");
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatchObject({ code: "unauthenticated", message: "Log in to continue." });
   });
 });
 

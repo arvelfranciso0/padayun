@@ -11,6 +11,9 @@ node_modules/
 # personal Claude Code / editor settings (shared ones stay committed)
 .claude/settings.local.json
 
+# ggshield's local scan cache, written by the pre-commit hook
+.cache_ggshield
+
 # OS and logs
 .DS_Store
 Thumbs.db

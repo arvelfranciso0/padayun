@@ -1,0 +1,199 @@
+import { drizzleAdapter } from "@better-auth/drizzle-adapter";
+import { expo } from "@better-auth/expo";
+import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
+import { emailOTP } from "better-auth/plugins";
+
+import type { Database } from "../db/index.js";
+import * as schema from "../db/schema/index.js";
+import { logger } from "../lib/logger.js";
+import type { Mailer } from "../lib/mailer.js";
+import { CODE_EXPIRES_IN_SECONDS, codeEmail } from "./emails.js";
+import { isStrongEnough, PASSWORD_LENGTH, WEAK_PASSWORD_MESSAGE } from "./password.js";
+
+/** The app's URL scheme (app.json `scheme`). The Expo client sends it as the request's origin. */
+export const APP_ORIGIN = "padayunmobile://";
+
+/**
+ * The client IP, as Express worked it out under `trust proxy`. The
+ * `clientIp` middleware sets this header on every request, replacing anything
+ * the client sent, and Better Auth rate-limits by it. Its default is
+ * X-Forwarded-For, which any client can forge to dodge the limits.
+ */
+export const CLIENT_IP_HEADER = "x-padayun-client-ip";
+
+export type AuthSettings = {
+  secret: string;
+  baseURL: string;
+  /** Browser origins allowed to call auth: the same list as CORS_ORIGINS. */
+  webOrigins: string[];
+};
+
+/**
+ * Better Auth endpoints the app doesn't use. Each is a way in that nobody
+ * tests, so they answer 404:
+ * - sign-in by code: on an account whose email was never verified, it removes
+ *   the password and signs the code-holder in. The app has no such screen.
+ * - the link-based reset, verify and change-email flows: the app uses codes.
+ * - the deprecated alias of request-password-reset.
+ */
+const DISABLED_PATHS = [
+  "/sign-in/email-otp",
+  "/forget-password/email-otp",
+  "/request-password-reset",
+  "/reset-password",
+  "/verify-email",
+  "/change-email",
+  "/delete-user/callback",
+];
+
+/**
+ * Paths whose body carries a new password, and the field Better Auth reads it
+ * from. The names differ per endpoint; a wrong one here silently skips the
+ * check, so auth.test.ts sends each through the real endpoint.
+ */
+const NEW_PASSWORD_FIELD: Record<string, "password" | "newPassword"> = {
+  "/sign-up/email": "password",
+  "/change-password": "newPassword",
+  "/email-otp/reset-password": "password",
+};
+
+/**
+ * Checks Better Auth doesn't make on its own, run before every auth endpoint.
+ * Errors carry a stable `code` the app maps to copy.
+ */
+const guard = createAuthMiddleware(async (ctx) => {
+  const body = (ctx.body ?? {}) as Record<string, unknown>;
+
+  const field = NEW_PASSWORD_FIELD[ctx.path];
+  if (field) {
+    const password = body[field];
+    if (typeof password === "string" && !isStrongEnough(password)) {
+      throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: WEAK_PASSWORD_MESSAGE });
+    }
+  }
+
+  // Without a password, Better Auth deletes the account for any session under a
+  // day old: someone holding an unlocked phone could wipe it. The delete screen
+  // already asks for the password, so require it.
+  if (ctx.path === "/delete-user" && (typeof body.password !== "string" || body.password.length === 0)) {
+    throw new APIError("BAD_REQUEST", {
+      code: "PASSWORD_REQUIRED",
+      message: "Enter your password to delete your account.",
+    });
+  }
+
+  // Sign-in codes are switched off, so don't email one either.
+  if (ctx.path === "/email-otp/send-verification-otp" && body.type === "sign-in") {
+    throw new APIError("BAD_REQUEST", { code: "SIGN_IN_CODES_DISABLED", message: "Log in with your password." });
+  }
+});
+
+/**
+ * Better Auth, wired to Padayon's rules. Built once at startup with the shared
+ * database; tests build their own with a capturing mailer.
+ *
+ * Better Auth owns the `user`, `session`, `account`, `verification` and
+ * `rate_limit` tables (src/db/schema/auth.ts), password hashing (scrypt) and
+ * session rotation (CLAUDE.md §6).
+ */
+export function createAuth({ db, settings, mailer }: { db: Database; settings: AuthSettings; mailer: Mailer }) {
+  return betterAuth({
+    appName: "Padayon",
+    secret: settings.secret,
+    baseURL: settings.baseURL,
+    database: drizzleAdapter(db, { provider: "pg", schema, transaction: true }),
+    // The Expo plugin adds exp:// (Expo Go) itself, in development only.
+    trustedOrigins: [APP_ORIGIN, ...settings.webOrigins],
+    disabledPaths: DISABLED_PATHS,
+    telemetry: { enabled: false },
+
+    emailAndPassword: {
+      enabled: true,
+      // No session until the email is confirmed. This also makes sign-up answer
+      // the same way whether or not the email is taken, so it can't be used to
+      // find out who has an account.
+      requireEmailVerification: true,
+      minPasswordLength: PASSWORD_LENGTH.min,
+      maxPasswordLength: PASSWORD_LENGTH.max,
+      // A reset is what you do when you think someone else has your password.
+      revokeSessionsOnPasswordReset: true,
+    },
+    emailVerification: {
+      sendOnSignUp: true,
+      // The verify screen goes straight on to creating a topic.
+      autoSignInAfterVerification: true,
+    },
+
+    user: {
+      additionalFields: {
+        /** What Home greets you with ("Hello, Mika"). Optional; the app falls back to the first name. */
+        preferredName: { type: "string", required: false, input: true },
+      },
+      // Deleting the user cascades to their topics and everything under them.
+      // Stored files (feature 5) will need purging here too: CLAUDE.md §6.
+      deleteUser: { enabled: true },
+    },
+
+    rateLimit: {
+      // On in every environment, so it's tested the way it runs.
+      enabled: true,
+      // In Postgres, so limits hold across restarts and instances. Moves to
+      // Redis with the job queue (CLAUDE.md §7).
+      storage: "database",
+      window: 60,
+      max: 100,
+      // Per IP. Generous enough for a campus behind one shared address, tight
+      // enough to make password guessing slow. Code sends and checks have the
+      // email-otp plugin's own limit (3 a minute) and 3 attempts per code.
+      customRules: {
+        "/sign-in/email": { window: 60, max: 10 },
+        "/sign-up/email": { window: 60, max: 5 },
+        "/change-password": { window: 60, max: 5 },
+        "/delete-user": { window: 60, max: 5 },
+      },
+    },
+
+    advanced: {
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+      // Better Auth skips its origin and CSRF checks when NODE_ENV is "test"
+      // unless this is set. Set it, so the tests run the checks production runs.
+      disableOriginCheck: false,
+    },
+
+    logger: {
+      level: "warn",
+      log: (level, message, ...args) => logger[level]({ args }, `auth: ${message}`),
+    },
+
+    hooks: { before: guard },
+
+    plugins: [
+      expo(),
+      emailOTP({
+        otpLength: 6,
+        expiresIn: CODE_EXPIRES_IN_SECONDS,
+        // Codes are hashed at rest, like passwords: a database leak can't be
+        // used to finish someone's reset.
+        storeOTP: "hashed",
+        // Codes never create accounts; only sign-up does.
+        disableSignUp: true,
+        // Sign-up and "verify your email" send a code, not a link.
+        overrideDefaultEmailVerification: true,
+        // Changing email takes a code from the current address and then one
+        // from the new address. One code alone would let a stolen session move
+        // the account to an attacker's email.
+        changeEmail: { enabled: true, verifyCurrentEmail: true },
+        sendVerificationOTP: async ({ email, otp, type }) => {
+          // Not awaited: a slow mail provider would otherwise make responses
+          // for real accounts measurably slower than for unknown emails.
+          mailer.send(codeEmail(email, otp, type)).catch((err: unknown) => {
+            logger.error({ err, type }, "auth: sending a code failed");
+          });
+        },
+      }),
+    ],
+  });
+}
+
+export type Auth = ReturnType<typeof createAuth>;

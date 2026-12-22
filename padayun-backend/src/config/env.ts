@@ -34,9 +34,30 @@ const EnvSchema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, { message: "DATABASE_URL must start with postgresql://" })
     .optional(),
+  /**
+   * Signs and encrypts sessions and codes. At least 32 characters; generate one
+   * with `openssl rand -base64 32`. Changing it signs everyone out. Required to
+   * start the server; unit tests pass their own.
+   */
+  BETTER_AUTH_SECRET: z
+    .string()
+    .min(32, { message: "BETTER_AUTH_SECRET must be at least 32 characters (openssl rand -base64 32)" })
+    .optional(),
+  /** The API's public URL, e.g. http://localhost:3000. Required to start the server. */
+  BETTER_AUTH_URL: z.url({ message: "BETTER_AUTH_URL must be a full URL like http://localhost:3000" }).optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
+
+/** The auth settings, or a startup error naming every missing one. */
+export function requireAuthSettings(config: Pick<Env, "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL">) {
+  const missing = (["BETTER_AUTH_SECRET", "BETTER_AUTH_URL"] as const).filter((key) => !config[key]);
+  if (missing.length > 0) {
+    const lines = missing.map((key) => `  ${key}: required to start the server (see .env.example)`);
+    throw new Error(`Invalid environment:\n${lines.join("\n")}`);
+  }
+  return { secret: config.BETTER_AUTH_SECRET!, baseURL: config.BETTER_AUTH_URL! };
+}
 
 /** The database URL, or a startup error naming the missing setting. */
 export function requireDatabaseUrl(config: Pick<Env, "DATABASE_URL">): string {

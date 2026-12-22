@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseEnv, requireDatabaseUrl } from "../src/config/env.js";
+import { parseEnv, requireAuthSettings, requireDatabaseUrl } from "../src/config/env.js";
 
 describe("parseEnv", () => {
   it("fills in safe defaults", () => {
@@ -38,5 +38,19 @@ describe("parseEnv", () => {
 
   it("refuses to start the server without a database URL", () => {
     expect(() => requireDatabaseUrl({})).toThrow(/DATABASE_URL/);
+  });
+
+  it("refuses an auth secret shorter than 32 characters", () => {
+    expect(() => parseEnv({ BETTER_AUTH_SECRET: "too-short" })).toThrow(/BETTER_AUTH_SECRET/);
+  });
+
+  it("refuses to start without the auth secret and URL, naming both", () => {
+    expect(() => requireAuthSettings({})).toThrow(/BETTER_AUTH_SECRET[\s\S]*BETTER_AUTH_URL/);
+  });
+
+  it("returns the auth settings when both are set", () => {
+    const env = parseEnv({ BETTER_AUTH_SECRET: "s".repeat(32), BETTER_AUTH_URL: "http://localhost:3000" });
+
+    expect(requireAuthSettings(env)).toEqual({ secret: "s".repeat(32), baseURL: "http://localhost:3000" });
   });
 });
