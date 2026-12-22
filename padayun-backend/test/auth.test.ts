@@ -213,6 +213,31 @@ describe.skipIf(!url)("auth", () => {
       expect(mail.sent).toHaveLength(0);
     });
 
+    it("signing up again before confirming sends a new code, and only that one works", async () => {
+      await signUp();
+      const first = mail.codeFor(EMAIL);
+
+      const again = await signUp(); // the first code never arrived, say
+
+      expect(again.status).toBe(200);
+      await vi.waitFor(() => expect(mail.sent).toHaveLength(2));
+      const second = mail.codeFor(EMAIL);
+      expect(mail.sent[1]!.subject).toBe(`Your Padayon code: ${second}`);
+      if (first !== second) expect((await verify(request(app), first)).status).toBe(400);
+      expect((await verify(request.agent(app), second)).status).toBe(200);
+    });
+
+    it("signing up again with a confirmed email sends nothing", async () => {
+      await signedUpAndVerified();
+      mail.sent.length = 0;
+
+      const again = await signUp();
+
+      expect(again.status).toBe(200); // answered like any sign-up
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(mail.sent).toHaveLength(0);
+    });
+
     it("still resends to an unverified address, for the verify screen", async () => {
       await signUp();
       mail.sent.length = 0;

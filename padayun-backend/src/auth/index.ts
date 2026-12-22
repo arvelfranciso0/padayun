@@ -328,8 +328,13 @@ function claimPasswordOnVerify(db: Database) {
  */
 export function createAuth({ db, settings, mailer }: { db: Database; settings: AuthSettings; mailer: Mailer }) {
   const limits = createAccountLimits(db, settings.secret);
+  // Set once the instance below exists: a new code for an email, made and
+  // stored the way a normal send makes it, but sent by us.
+  let issueCode: (email: string) => Promise<string> = async () => {
+    throw new Error("auth is still starting");
+  };
 
-  return betterAuth({
+  const auth = betterAuth({
     appName: "Padayon",
     secret: settings.secret,
     baseURL: settings.baseURL,
@@ -352,6 +357,20 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
       maxPasswordLength: PASSWORD_LENGTH.max,
       // A reset is what you do when you think someone else has your password.
       revokeSessionsOnPasswordReset: true,
+      // Signing up again with an email that was never confirmed sends a new
+      // code, as the first sign-up did. Without it, someone whose first code
+      // never arrived waits for one that never comes. The code goes only to
+      // that inbox, and the answer is the same as for a new email, so this
+      // reveals nothing; the sign-up already counts against the send limit.
+      // A confirmed email gets nothing: logging in or a reset is the way in.
+      onExistingUserSignUp: async ({ user }) => {
+        if (user.emailVerified) return;
+        const otp = await issueCode(user.email);
+        // Not awaited, as in sendVerificationOTP below.
+        mailer.send(codeEmail(user.email, otp, "email-verification")).catch((err: unknown) => {
+          logger.error({ err, type: "email-verification" }, "auth: sending a code failed");
+        });
+      },
     },
     emailVerification: {
       sendOnSignUp: true,
@@ -434,6 +453,9 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
       }),
     ],
   });
+
+  issueCode = (email) => auth.api.createVerificationOTP({ body: { email, type: "email-verification" } });
+  return auth;
 }
 
 export type Auth = ReturnType<typeof createAuth>;
