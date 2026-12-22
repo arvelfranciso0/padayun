@@ -3,8 +3,10 @@ import { createHmac } from "node:crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { expo } from "@better-auth/expo";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import { hashPassword } from "better-auth/crypto";
 import { emailOTP } from "better-auth/plugins";
+import { and, eq } from "drizzle-orm";
 
 import type { Database } from "../db/index.js";
 import * as schema from "../db/schema/index.js";
@@ -56,7 +58,7 @@ const DISABLED_PATHS = [
  * check, so auth.test.ts sends each through the real endpoint.
  *
  * verify-email isn't Better Auth's: Padayon requires the password there too.
- * See `claimOnVerify`.
+ * See `claimPasswordOnVerify`.
  */
 const NEW_PASSWORD_FIELD: Record<string, "password" | "newPassword"> = {
   "/sign-up/email": "password",
@@ -87,6 +89,8 @@ const guard = createAuthMiddleware(async (ctx) => {
     if (!isStrongEnough(password)) {
       throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: WEAK_PASSWORD_MESSAGE });
     }
+    // Held for claimPasswordOnVerify, which runs once the code checks out.
+    if (ctx.path === VERIFY_EMAIL && ctx.request) passwordToClaim.set(ctx.request, password);
   }
 
   const email = typeof body.email === "string" ? body.email.toLowerCase() : undefined;
@@ -126,6 +130,9 @@ const guard = createAuthMiddleware(async (ctx) => {
   }
 });
 
+/** The password sent with each verify-email request, until that request is done. */
+const passwordToClaim = new WeakMap<Request, string>();
+
 /**
  * Whoever proves the email chooses the password.
  *
@@ -133,21 +140,38 @@ const guard = createAuthMiddleware(async (ctx) => {
  * password. Your later sign-up answers "check your email" (it can't say the
  * address is taken), you enter the code, and their password still opens what
  * is now your account. So verify-email carries the password the person typed
- * (the app has it from the sign-up or login screen), and once the code checks
- * out, the account's password becomes that one, replacing whatever was set
- * before the email was proven. Unverified accounts have no sessions to revoke:
- * logging in needs a verified email.
+ * (the app has it from the sign-up or login screen), and the account's
+ * password becomes that one, replacing whatever was set before the email was
+ * proven. Any sessions go too.
+ *
+ * It runs as Better Auth's beforeEmailVerification: after the code is
+ * checked, before the account is marked verified or a session is issued. If
+ * anything here fails, it throws, and the account stays unverified with
+ * nobody signed in: it fails closed. Change-email also passes through this
+ * callback; it has no password to claim and is left alone.
  */
-const claimOnVerify = createAuthMiddleware(async (ctx) => {
-  if (ctx.path !== VERIFY_EMAIL || isAPIError(ctx.context.returned)) return;
+function claimPasswordOnVerify(db: Database) {
+  return async (user: { id: string }, request?: Request) => {
+    if (!request || !new URL(request.url).pathname.endsWith(VERIFY_EMAIL)) return;
 
-  const body = ctx.body as { email: string; password: string };
-  const found = await ctx.context.internalAdapter.findUserByEmail(body.email.toLowerCase());
-  if (!found) return;
+    const password = passwordToClaim.get(request);
+    if (!password) {
+      throw new APIError("INTERNAL_SERVER_ERROR", {
+        code: "VERIFY_FAILED",
+        message: "Something went wrong on our side. Try again in a moment.",
+      });
+    }
 
-  const hash = await ctx.context.password.hash(body.password);
-  await ctx.context.internalAdapter.updatePassword(found.user.id, hash);
-});
+    const hash = await hashPassword(password);
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.account)
+        .set({ password: hash })
+        .where(and(eq(schema.account.userId, user.id), eq(schema.account.providerId, "credential")));
+      await tx.delete(schema.session).where(eq(schema.session.userId, user.id));
+    });
+  };
+}
 
 /**
  * Better Auth, wired to Padayon's rules. Built once at startup with the shared
@@ -183,6 +207,7 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
       sendOnSignUp: true,
       // The verify screen goes straight on to creating a topic.
       autoSignInAfterVerification: true,
+      beforeEmailVerification: claimPasswordOnVerify(db),
     },
 
     user: {
@@ -227,7 +252,7 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
       log: (level, message, ...args) => logger[level]({ args: args.map(safeError) }, `auth: ${message}`),
     },
 
-    hooks: { before: guard, after: claimOnVerify },
+    hooks: { before: guard },
 
     plugins: [
       expo(),
