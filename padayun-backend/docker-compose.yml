@@ -1,8 +1,9 @@
 services:
   postgres:
     image: postgres:16-alpine
+    # Loopback only: tools on this machine reach it, the rest of the network does not.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -19,8 +20,9 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--maxmemory-policy", "noeviction"]
+    # Loopback only: Redis has no password here.
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     restart: unless-stopped
     volumes:
       - redis_data:/data
@@ -36,7 +38,8 @@ services:
     image: rustfs/rustfs:1.0.7
     ports:
       - "9000:9000"
-      - "9001:9001"
+      # The console is for you, on this machine; phones only need 9000.
+      - "127.0.0.1:9001:9001"
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?add it to .env, as in .env.example}
       RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?add it to .env, as in .env.example}
@@ -72,11 +75,13 @@ services:
   # Catches every email the API sends in development, codes included: read
   # them at http://localhost:8025. Nothing leaves this machine. 1025 is its
   # SMTP port, published for `npm run dev` on the host (SMTP_URL in .env).
+  # Both on loopback only: the inbox holds working sign-in codes, so nobody
+  # else on the Wi-Fi may open it. The API reaches it over the compose network.
   mailpit:
     image: axllent/mailpit:v1.35.1
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]

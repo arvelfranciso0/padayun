@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseEnv, requireAuthSettings, requireDatabaseUrl } from "../src/config/env.js";
-import { logMailer, mailerFor } from "../src/lib/mailer.js";
+import { logMailer, mailerFor, mustEncrypt } from "../src/lib/mailer.js";
 
 describe("parseEnv", () => {
   it("fills in safe defaults", () => {
@@ -76,6 +76,16 @@ describe("parseEnv", () => {
       MAIL_FROM: "Padayon <no-reply@padayon.app>",
     });
     expect(typeof mailer.send).toBe("function");
+  });
+
+  it("requires encrypted SMTP except to a local Mailpit outside production", () => {
+    expect(mustEncrypt("smtp://localhost:1025", "development")).toBe(false);
+    expect(mustEncrypt("smtp://mailpit:1025", "development")).toBe(false);
+    expect(mustEncrypt("smtp://127.0.0.1:1025", "test")).toBe(false);
+    // A real provider, even when NODE_ENV was left at its development default.
+    expect(mustEncrypt("smtp://user:pass@smtp.resend.com:587", "development")).toBe(true);
+    expect(mustEncrypt("smtp://localhost.evil.example:587", "development")).toBe(true);
+    expect(mustEncrypt("smtp://localhost:1025", "production")).toBe(true);
   });
 
   it("accepts only smtp:// or smtps:// SMTP URLs, without printing them", () => {

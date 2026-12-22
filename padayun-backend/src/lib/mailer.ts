@@ -26,9 +26,22 @@ export type SmtpSettings = {
   url: string;
   /** The From header, e.g. "Padayon <no-reply@padayon.app>". */
   from: string;
-  /** Refuse to send over an unencrypted connection. On in production. */
+  /** Refuse to send over an unencrypted connection. See mustEncrypt. */
   requireTls: boolean;
 };
+
+/** Mail servers that never leave this machine or its compose network. */
+const LOCAL_SMTP_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "mailpit"]);
+
+/**
+ * Whether sending must be encrypted. Fails closed: always in production, and
+ * otherwise for any server but a local one, so a staging box that forgot
+ * NODE_ENV=production still can't send codes, or the SMTP password, in the
+ * clear. Only Mailpit on this machine is exempt; it offers no TLS.
+ */
+export function mustEncrypt(smtpUrl: string, nodeEnv: Env["NODE_ENV"]): boolean {
+  return nodeEnv === "production" || !LOCAL_SMTP_HOSTS.has(new URL(smtpUrl).hostname);
+}
 
 /**
  * Sends through an SMTP server: Mailpit in development (docker-compose), a
@@ -99,7 +112,8 @@ export function mailerFor(config: Pick<Env, "MAILER" | "NODE_ENV" | "SMTP_URL" |
       const lines = missing.map((key) => `  ${key}: required when MAILER=smtp (see .env.example)`);
       throw new Error(`Invalid environment:\n${lines.join("\n")}`);
     }
-    return smtpMailer({ url: config.SMTP_URL!, from: config.MAIL_FROM!, requireTls: config.NODE_ENV === "production" });
+    const url = config.SMTP_URL!;
+    return smtpMailer({ url, from: config.MAIL_FROM!, requireTls: mustEncrypt(url, config.NODE_ENV) });
   }
   if (config.MAILER === "log" && config.NODE_ENV !== "production") {
     return logMailer;
