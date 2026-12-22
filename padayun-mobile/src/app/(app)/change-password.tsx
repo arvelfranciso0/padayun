@@ -1,20 +1,15 @@
 import { router } from 'expo-router';
 import { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, Switch, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, View } from 'react-native';
 
-import { Card, Header, PageScreen, PrimaryButton, Rise, Txt } from '@/components/pad';
-import {
-  AuthField,
-  AuthIntro,
-  Check,
-  PASSWORD_RULES,
-  type TextInputHandle,
-} from '@/components/pad/auth-screen';
+import { Header, PageScreen, PrimaryButton, Rise, Txt } from '@/components/pad';
+import { AuthField, AuthIntro, Check, PasswordChecks, type TextInputHandle } from '@/components/pad/auth-screen';
 import { useProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
+import { passwordIssue } from '@/lib/password-policy';
 
 type Field = 'current' | 'next' | 'confirm';
 
@@ -22,18 +17,18 @@ type Field = 'current' | 'next' | 'confirm';
  * Change password from Account, for someone who knows their current one.
  * Forgetting it routes to the emailed-code reset instead.
  *
- * A wrong current password comes back as an error on that field. With "Log out
- * other devices" on, the server ends every other session and gives this phone
- * a fresh one, so it stays signed in.
+ * A wrong current password comes back as an error on that field. The server
+ * always ends every other session (whoever knew the old password is logged
+ * out) and gives this phone a fresh one, so it stays signed in, and it emails
+ * the owner that the password changed.
  */
 export default function ChangePassword() {
   const p = usePalette();
-  const { email } = useProfile();
+  const { email, name } = useProfile();
 
   const [values, setValues] = useState<Record<Field, string>>({ current: '', next: '', confirm: '' });
   const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
-  const [logOutOthers, setLogOutOthers] = useState(true);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   /** The server's answer: on the current-password field when that's what was wrong, else under the form. */
@@ -51,7 +46,8 @@ export default function ChangePassword() {
   const differs = values.next.length > 0 && values.next !== values.current;
   const errors: Partial<Record<Field, string>> = {};
   if (!values.current) errors.current = 'Enter your current password.';
-  if (!PASSWORD_RULES.every((r) => r.test(values.next))) errors.next = 'Your new password needs the rules below.';
+  const nextIssue = passwordIssue(values.next, { email, name });
+  if (nextIssue) errors.next = nextIssue;
   else if (!differs) errors.next = 'Pick something different from your current password.';
   if (!values.confirm) errors.confirm = 'Type your new password again.';
   else if (values.confirm !== values.next) errors.confirm = 'Passwords don’t match.';
@@ -70,7 +66,7 @@ export default function ChangePassword() {
       authClient.changePassword({
         currentPassword: values.current,
         newPassword: values.next,
-        revokeOtherSessions: logOutOthers,
+        revokeOtherSessions: true,
       }),
     );
     setBusy(false);
@@ -98,11 +94,7 @@ export default function ChangePassword() {
             <AuthIntro
               icon="check"
               title="Password changed"
-              body={
-                logOutOthers
-                  ? 'Your other devices were logged out. This phone stays signed in.'
-                  : 'You stay signed in on this phone and your other devices.'
-              }
+              body="Your other devices were logged out, and we’ve emailed you to say it changed. This phone stays signed in."
             />
           </Rise>
         ) : (
@@ -148,9 +140,7 @@ export default function ChangePassword() {
               submitBehavior="submit"
             />
             <View style={{ gap: 6, paddingHorizontal: 6 }}>
-              {PASSWORD_RULES.map((rule) => (
-                <Check key={rule.id} ok={rule.test(values.next)} label={rule.label} />
-              ))}
+              <PasswordChecks value={values.next} context={{ email, name }} />
               <Check ok={differs} label="Different from your current one" />
             </View>
 
@@ -174,31 +164,9 @@ export default function ChangePassword() {
               </View>
             ) : null}
 
-            <Card
-              style={{
-                marginTop: 10,
-                paddingVertical: 14,
-                paddingHorizontal: 18,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 14,
-              }}>
-              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Txt role="bodySemi" size={14.5}>
-                  Log out other devices
-                </Txt>
-                <Txt size={12.5} lh={17} color={p.dim}>
-                  Anywhere else signed in to your account will need the new password.
-                </Txt>
-              </View>
-              <Switch
-                value={logOutOthers}
-                onValueChange={setLogOutOthers}
-                trackColor={{ true: p.ink, false: p.line }}
-                ios_backgroundColor={p.line}
-                accessibilityLabel="Log out other devices"
-              />
-            </Card>
+            <Txt size={12.5} lh={17} color={p.dim} style={{ paddingHorizontal: 6, paddingTop: 6 }}>
+              Changing it logs out every other device signed in to your account.
+            </Txt>
 
             {submitted && !valid ? (
               <Txt size={13} color={p.flare} accessibilityLiveRegion="polite" style={{ paddingHorizontal: 6 }}>

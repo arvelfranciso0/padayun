@@ -1,4 +1,5 @@
 import { createApp } from "./app.js";
+import { noBreachCheck, pwnedPasswords } from "./auth/breached.js";
 import { createAuth } from "./auth/index.js";
 import { env, requireAuthSettings, requireDatabaseUrl, requireRedisUrl, requireStorageSettings } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
@@ -19,6 +20,7 @@ const auth = createAuth({
   settings: { ...authSettings, webOrigins: env.CORS_ORIGINS, trustExpoGo: env.NODE_ENV === "development" },
   mailer,
   storage,
+  breached: env.PWNED_PASSWORDS_CHECK === "on" ? pwnedPasswords() : noBreachCheck,
 });
 // The API only adds analysis jobs; the worker runs them and holds the Claude key (§6).
 const analysisQueue = createAnalysisQueue(redisConnection(requireRedisUrl(env)));

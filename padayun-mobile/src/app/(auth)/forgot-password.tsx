@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import { BackHandler, KeyboardAvoidingView, Platform, Pressable, View } from 'react-native';
 
 import { Header, PageScreen, PrimaryButton, Rise, Txt } from '@/components/pad';
-import { AuthField, AuthIntro, Check, EMAIL, PASSWORD_RULES, type TextInputHandle } from '@/components/pad/auth-screen';
+import { AuthField, AuthIntro, Check, EMAIL, PasswordChecks, type TextInputHandle } from '@/components/pad/auth-screen';
 import { CODE_LENGTH, CodeInput, useResendTimer, type CodeInputHandle } from '@/components/pad/code-input';
 import { usePalette } from '@/hooks/use-theme';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage, type AuthError } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
+import { passwordIssue } from '@/lib/password-policy';
 
 type Step = 'email' | 'code' | 'password' | 'done';
 const ORDER: Step[] = ['email', 'code', 'password', 'done'];
@@ -47,7 +48,8 @@ export default function ForgotPassword() {
       ? 'That email looks incomplete, like name@school.edu.'
       : 'Enter the email you signed up with.'
     : undefined;
-  const passwordError = PASSWORD_RULES.every((r) => r.test(password)) ? undefined : 'Your password needs both rules below.';
+  // Only the email in the form, as the server checks: never the account's name, which a stranger mustn't learn about.
+  const passwordError = passwordIssue(password, { email: email.trim() });
   const confirmError = !confirm ? 'Type your new password again.' : confirm !== password ? 'Passwords don’t match.' : undefined;
   const show = (field: string, error: string | undefined) => (tried[step] || touched[field] ? error : undefined);
 
@@ -238,9 +240,7 @@ export default function ForgotPassword() {
                   submitBehavior="submit"
                 />
                 <View style={{ gap: 6, paddingHorizontal: 6 }}>
-                  {PASSWORD_RULES.map((rule) => (
-                    <Check key={rule.id} ok={rule.test(password)} label={rule.label} />
-                  ))}
+                  <PasswordChecks value={password} context={{ email: email.trim() }} />
                 </View>
                 <AuthField
                   ref={confirmRef}
