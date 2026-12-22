@@ -6,14 +6,19 @@
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Figures the app shows with the message, such as how far a plan is from fitting. Numbers only, never client text. */
+  readonly details: ErrorDetails | undefined;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: ErrorDetails) {
     super(message);
     this.name = "HttpError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
+export type ErrorDetails = Record<string, number | null>;
+
 /** The one error shape every endpoint returns. */
-export type ErrorBody = { error: { code: string; message: string; requestId?: string } };
+export type ErrorBody = { error: { code: string; message: string; requestId?: string; details?: ErrorDetails } };

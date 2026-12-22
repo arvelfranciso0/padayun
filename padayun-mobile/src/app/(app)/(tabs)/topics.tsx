@@ -8,7 +8,6 @@ import {
   LoadError,
   Loading,
   MediaCard,
-  Meter,
   PageScreen,
   PageTitle,
   PillTabs,
@@ -83,18 +82,10 @@ export default function Topics() {
                 </GlassPill>
               }
               footer={
-                t.stage === 'planned' ? (
-                  <View style={{ gap: 5 }}>
-                    <Meter value={t.progress} height={4} />
-                    <Txt role="mono" size={10} color={p.ink}>
-                      {`${Math.round(t.progress * 100)}% learned`}
-                    </Txt>
-                  </View>
-                ) : (
-                  <Txt role="mono" size={10} color={p.dim}>
-                    {t.note}
-                  </Txt>
-                )
+                // Progress through the plan arrives with sessions (milestone 8); until then, where the topic is.
+                <Txt role="mono" size={10} color={t.stage === 'planned' ? p.ink : p.dim}>
+                  {t.note}
+                </Txt>
               }
             />
           </View>

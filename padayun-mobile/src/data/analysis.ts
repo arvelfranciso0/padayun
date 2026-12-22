@@ -4,6 +4,7 @@ import { api } from '@/lib/api';
 import { authClient } from '@/lib/auth';
 
 import { type ApiMaterial, materialKeys } from './materials';
+import { refreshPlans } from './plan-keys';
 import { topicKeys } from './topics';
 
 /**
@@ -116,6 +117,7 @@ export function useSetDropped(topicId: string) {
         old ? { ...old, sections: old.sections.map((s) => (s.id === id ? { ...s, dropped } : s)) } : old,
       );
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+    // A section kept or removed leaves the plan out of date.
+    onSettled: () => Promise.all([queryClient.invalidateQueries({ queryKey: key }), refreshPlans(queryClient, userId)]),
   });
 }

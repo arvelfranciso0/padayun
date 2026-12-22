@@ -17,12 +17,15 @@ import healthRouter from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { createAnalysisRepository } from "./repositories/analysis-repository.js";
 import { createMaterialRepository } from "./repositories/material-repository.js";
+import { createPlanRepository } from "./repositories/plan-repository.js";
 import { createTopicRepository } from "./repositories/topic-repository.js";
 import { materialsRouter } from "./routes/materials.js";
+import { plansRouter } from "./routes/plans.js";
 import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 import { topicsRouter } from "./routes/topics.js";
 import { createAnalysisService } from "./services/analysis-service.js";
 import { createMaterialService } from "./services/material-service.js";
+import { createPlanService } from "./services/plan-service.js";
 import { createTopicService } from "./services/topic-service.js";
 
 /**
@@ -103,6 +106,13 @@ export function createApp({
     const topicRepository = createTopicRepository(db);
     const topics = createTopicService({ topics: topicRepository, ...(storage && { storage }), ...(now && { now }) });
     app.use(topicsRouter({ auth, topics }));
+    const plans = createPlanService({
+      topics: topicRepository,
+      analysis: createAnalysisRepository(db),
+      plans: createPlanRepository(db),
+      ...(now && { now }),
+    });
+    app.use(plansRouter({ auth, plans }));
     if (storage) {
       const materials = createMaterialService({
         materials: createMaterialRepository(db),

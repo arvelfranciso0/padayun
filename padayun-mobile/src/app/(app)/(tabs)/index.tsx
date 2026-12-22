@@ -21,11 +21,12 @@ import {
 import { Radius } from '@/constants/theme';
 import { EMPTY_STATES } from '@/data/fixtures';
 import { COVERS } from '@/data/images';
+import { SESSION_LABEL, sessionTitle, usePlan } from '@/data/plans';
 import { useProfile } from '@/data/profile';
 import { filesLabel, KIND_LABEL, TOPIC_KINDS, type TopicView, useTopics, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/api';
-import { longDay, today } from '@/lib/calendar-date';
+import { longDay, shortDay, today } from '@/lib/calendar-date';
 
 const FILTERS = ['All', ...TOPIC_KINDS.map((k) => KIND_LABEL[k])] as const;
 type Filter = (typeof FILTERS)[number];
@@ -132,7 +133,7 @@ export default function Home() {
       {soonest ? (
         <View style={{ gap: 14 }}>
           <SectionHead title="Tonight" />
-          <NoPlanYet topic={soonest} />
+          {soonest.stage === 'planned' ? <TonightCard topic={soonest} /> : <NoPlanYet topic={soonest} />}
         </View>
       ) : null}
     </PageScreen>
@@ -181,6 +182,62 @@ function TopicCover({ topic }: { topic: TopicView }) {
   );
 }
 
+/** Tonight for the soonest topic with a plan: its minutes and sessions, or when the next night is. */
+function TonightCard({ topic }: { topic: TopicView }) {
+  const p = usePalette();
+  const plan = usePlan(topic.id);
+  const now = today();
+  const openPlan = () => router.push({ pathname: '/topic/[id]/plan', params: { id: topic.id } });
+
+  if (plan.isError) return <LoadError message={errorMessage(plan.error)} onRetry={() => plan.refetch()} />;
+  if (plan.data === undefined) return <Loading label="Loading tonight" />;
+  if (plan.data === null) return <NoPlanYet topic={{ ...topic, stage: 'analysed' }} />;
+
+  const sessions = plan.data.sessions.filter((s) => s.on === now);
+  const minutes = sessions.reduce((sum, s) => sum + s.minutes, 0);
+  const next = plan.data.sessions.find((s) => s.on > now);
+  const nextMinutes = next ? plan.data.sessions.filter((s) => s.on === next.on).reduce((sum, s) => sum + s.minutes, 0) : 0;
+
+  return (
+    <Card style={{ marginHorizontal: 20, borderRadius: Radius.lg, padding: 18, flexDirection: 'row', gap: 14 }}>
+      <View
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: 22,
+          backgroundColor: p.soft,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        <Icon name="moon" color={p.ink} />
+      </View>
+      <View style={{ flex: 1, gap: 4 }}>
+        <Txt role="display" size={16}>
+          {sessions.length ? `${minutes} min tonight` : 'Nothing planned tonight'}
+        </Txt>
+        {sessions.length ? (
+          sessions.map((s) => (
+            <Txt key={s.id} size={13.5} lh={20} color={p.dim} numberOfLines={1}>
+              {`${SESSION_LABEL[s.type]} · ${sessionTitle(s)} · ${s.minutes} min`}
+            </Txt>
+          ))
+        ) : (
+          <Txt size={13.5} lh={20} color={p.dim}>
+            {next
+              ? `${topic.title} picks up ${shortDay(next.on)}, ${nextMinutes} minutes.`
+              : `Every planned night for ${topic.title} is behind you.`}
+          </Txt>
+        )}
+        <Pressable onPress={openPlan} hitSlop={6} accessibilityRole="link" style={{ alignSelf: 'flex-start', paddingTop: 4 }}>
+          <Txt role="bodySemi" size={13.5} color={p.ink}>
+            See the plan
+          </Txt>
+        </Pressable>
+      </View>
+    </Card>
+  );
+}
+
 /** Tonight before any plan exists: no sessions to invent, so say what builds them. */
 function NoPlanYet({ topic }: { topic: TopicView }) {
   const p = usePalette();
@@ -204,7 +261,7 @@ function NoPlanYet({ topic }: { topic: TopicView }) {
         </Txt>
         <Txt size={13.5} lh={20} color={p.dim}>
           {topic.stage === 'analysed'
-            ? `Plans are built from your own material. ${topic.title}’s files are analysed; plans open in the next update.`
+            ? `Plans are built from your own material. ${topic.title}’s files are analysed: keep the sections you’ll be tested on, and build the plan.`
             : topic.stage === 'analysing'
               ? `Plans are built from your own material. ${topic.title}’s files are being read now.`
               : topic.stage === 'uploaded'

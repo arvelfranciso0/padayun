@@ -13,10 +13,20 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Figures that come with some refusals, such as how far a plan is from fitting. */
+    readonly details: Readonly<Record<string, number | null>> = {},
   ) {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+/** Only the numbers (or nulls) in an error's details: nothing else from the body is trusted to render. */
+function numbersOnly(value: unknown): Record<string, number | null> {
+  if (typeof value !== 'object' || value === null) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(([, v]) => v === null || (typeof v === 'number' && Number.isFinite(v))),
+  ) as Record<string, number | null>;
 }
 
 const SIGNED_OUT = 'You’ve been signed out. Log in again to carry on.';
@@ -59,11 +69,11 @@ export async function api<T>(path: string, { method = 'GET', body }: { method?: 
   if (!res.ok) {
     const error = await res
       .json()
-      .then((json: { error?: { code?: unknown; message?: unknown } }) => json.error)
+      .then((json: { error?: { code?: unknown; message?: unknown; details?: unknown } }) => json.error)
       .catch(() => undefined);
     const code = typeof error?.code === 'string' ? error.code : 'http_error';
     const message = typeof error?.message === 'string' && res.status < 500 ? error.message : SERVER_TROUBLE;
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, numbersOnly(error?.details));
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

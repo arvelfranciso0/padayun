@@ -1,3 +1,4 @@
+import type { ImageSource } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -166,6 +167,7 @@ export function DayCell({
   selected,
   today,
   faded,
+  label,
   onPress,
 }: {
   num: number;
@@ -174,6 +176,8 @@ export function DayCell({
   selected: boolean;
   today: boolean;
   faded: boolean;
+  /** What a screen reader says for the day, e.g. "Thursday 24 December, 42 minutes". */
+  label?: string;
   onPress: () => void;
 }) {
   const p = usePalette();
@@ -202,6 +206,9 @@ export function DayCell({
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label ?? String(num)}
+      accessibilityState={{ selected }}
       style={{
         width: size,
         height: size,
@@ -359,16 +366,19 @@ export function TimelineRow({
  */
 export function SessionCard({
   session,
+  source,
   variant = 'card',
   onPress,
 }: {
   session: Session;
+  /** The picture, when it isn't the session's own section art (a real plan's, from artForSection). */
+  source?: ImageSource | number;
   variant?: 'card' | 'row';
   onPress?: () => void;
 }) {
   const p = usePalette();
   const typeColor = p[SessionTypeColor[session.type]];
-  const art = SECTION_ART[session.art];
+  const art = source ?? SECTION_ART[session.art];
 
   if (variant === 'row') {
     return (

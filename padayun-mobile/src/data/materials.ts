@@ -15,6 +15,7 @@ import {
   sendPicked,
 } from '@/lib/picked-files';
 
+import { refreshPlans } from './plan-keys';
 import { topicKeys } from './topics';
 
 /**
@@ -205,9 +206,11 @@ export function useRemoveMaterial(topicId: string) {
   return useMutation({
     mutationFn: (id: string) => api(`/api/materials/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: async () => {
+      // A removed file takes its sections, and their nights, out of the plan.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.list(userId, topicId) }),
         queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) }),
+        refreshPlans(queryClient, userId),
       ]);
     },
     onError: async (err) => {
@@ -258,6 +261,7 @@ export function useRemoveAllMaterials() {
         queryClient.invalidateQueries({ queryKey: ['materials', userId ?? 'signed-out'] }),
         queryClient.invalidateQueries({ queryKey: pickedKeys.all(userId) }),
         queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) }),
+        refreshPlans(queryClient, userId),
       ]),
   });
 }
