@@ -1,4 +1,5 @@
 import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { verifyPassword as verifyScrypt } from "better-auth/crypto";
@@ -84,6 +85,35 @@ export async function verifyPassword({ hash, password }: { hash: string; passwor
 }
 
 /** Whether a stored hash should be made again: an older algorithm, or Argon2id with other parameters than today's. */
+/**
+ * How long a refused sign-in takes, at least. The three ways to be refused
+ * cost different amounts: an unknown email hashes a dummy password (about
+ * 65 ms here), a wrong password checks an Argon2id hash (about 80 ms), and a
+ * wrong password on an account not upgraded yet checks a scrypt hash (about
+ * 160 ms). Without a floor, those gaps tell an attacker which emails have
+ * accounts. Waiting rather than doing dummy work keeps the floor cheap for
+ * the server. A server too busy to finish a scrypt check inside the floor
+ * leaks the gap again, so the floor sits well above the slowest path.
+ */
+export const REFUSAL_FLOOR_MS = 400;
+
+/**
+ * The hasher Better Auth uses: every hash (sign-up, and the dummy hash for an
+ * unknown email) and every failed check takes at least `floorMs`. A
+ * successful check isn't padded; the caller learns it succeeded anyway.
+ */
+export function paddedHasher(floorMs: number = REFUSAL_FLOOR_MS) {
+  return {
+    hash: async (password: string) => (await Promise.all([hashPassword(password), sleep(floorMs)]))[0],
+    verify: async (input: { hash: string; password: string }) => {
+      const started = performance.now();
+      const ok = await verifyPassword(input);
+      if (!ok) await sleep(Math.max(0, floorMs - (performance.now() - started)));
+      return ok;
+    },
+  };
+}
+
 export function needsRehash(hash: string): boolean {
   const parsed = parse(hash);
   if (!parsed) return true;

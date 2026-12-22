@@ -18,7 +18,7 @@ import type { BreachCheck } from "./breached.js";
 import { CODE_EXPIRES_IN_SECONDS, codeEmail, passwordChangedEmail } from "./emails.js";
 import { authLog, reportAuthError } from "./log.js";
 import { BETTER_AUTH_LENGTH, normalisePassword, type PasswordContext, passwordProblem } from "./password.js";
-import { hashPassword, needsRehash, verifyPassword } from "./password-hash.js";
+import { hashPassword, needsRehash, paddedHasher } from "./password-hash.js";
 
 /** The app's URL scheme (app.json `scheme`). The Expo client sends it as the request's origin. */
 export const APP_ORIGIN = "padayunmobile://";
@@ -59,6 +59,8 @@ const DISABLED_PATHS = [
   "/verify-email",
   "/change-email",
   "/delete-user/callback",
+  // Checks a password without counting wrong ones per account, and the app never calls it.
+  "/verify-password",
 ];
 
 /**
@@ -477,7 +479,7 @@ export function createAuth({
       // The policy proper is in the guard (password.ts); these only keep Better Auth's own length checks out of its way.
       minPasswordLength: BETTER_AUTH_LENGTH.min,
       maxPasswordLength: BETTER_AUTH_LENGTH.max,
-      password: { hash: hashPassword, verify: verifyPassword },
+      password: paddedHasher(),
       // A reset is what you do when you think someone else has your password.
       revokeSessionsOnPasswordReset: true,
       // Tell the owner, and end any streak of wrong passwords: whoever reset it holds the inbox.

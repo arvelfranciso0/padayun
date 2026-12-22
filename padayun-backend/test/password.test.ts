@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { pwnedPasswords } from "../src/auth/breached.js";
 import { PASSWORD_LENGTH, passwordLength, passwordProblem } from "../src/auth/password.js";
-import { ARGON2ID, hashPassword, needsRehash, verifyPassword } from "../src/auth/password-hash.js";
+import { ARGON2ID, hashPassword, needsRehash, paddedHasher, verifyPassword } from "../src/auth/password-hash.js";
 
 describe("the password policy", () => {
   it("needs 12 characters, and takes exactly 12", () => {
@@ -78,6 +78,17 @@ describe("the password policy", () => {
   it("ignores short name parts, which would refuse too much", () => {
     expect(passwordProblem("lizard on the windowsill", { name: "Li Zard", email: "li@x.io" })).toBeNull();
   });
+
+  it("refuses a password that is mostly spaces or separators", () => {
+    for (const bad of ["            ", "------------", "............", "_-_-_-_-_-_-", "  .  -  _  .", "a b c - x y z"]) {
+      expect(passwordProblem(bad), JSON.stringify(bad)).toMatchObject({
+        code: "WEAK_PASSWORD",
+        message: expect.stringContaining("spaces or dashes"),
+      });
+    }
+    // Separators between real words are fine.
+    expect(passwordProblem("kape - at - pandesal")).toBeNull();
+  });
 });
 
 describe("password hashing", () => {
@@ -116,6 +127,28 @@ describe("password hashing", () => {
     const old = `$argon2id$v=19$m=8192,t=1,p=1$${salt.toString("base64").replace(/=+$/, "")}$${key.toString("base64").replace(/=+$/, "")}`;
     expect(await verifyPassword({ hash: old, password: "old settings pass" })).toBe(true);
     expect(needsRehash(old)).toBe(true);
+  });
+
+  it("makes every refusal take at least the floor, so its timing can't tell who has an account", async () => {
+    const floor = 250;
+    const { hash, verify } = paddedHasher(floor);
+    const phrase = "kape at pandesal bago mag-exam";
+    const modern = await hashPassword(phrase);
+    const legacy = await scryptHash(phrase);
+    const took = async (work: () => Promise<unknown>) => {
+      const started = performance.now();
+      await work();
+      return performance.now() - started;
+    };
+
+    // An unknown email hashes a dummy password; the two wrong-password checks cost different amounts.
+    const unknown = await took(() => hash("not this one at all"));
+    const wrongModern = await took(() => verify({ hash: modern, password: "not this one at all" }));
+    const wrongLegacy = await took(() => verify({ hash: legacy, password: "not this one at all" }));
+    for (const ms of [unknown, wrongModern, wrongLegacy]) expect(ms).toBeGreaterThanOrEqual(floor - 2); // timer slack
+    // A right password still opens either kind of hash.
+    expect(await verify({ hash: modern, password: phrase })).toBe(true);
+    expect(await verify({ hash: legacy, password: phrase })).toBe(true);
   });
 
   it("answers false, not an error, for a broken or tampered hash", async () => {

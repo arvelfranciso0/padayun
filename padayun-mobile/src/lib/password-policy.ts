@@ -125,7 +125,8 @@ export function hardToGuess(v: string, context: PasswordContext = {}): boolean {
   const n = normalise(v);
   if (/[\p{Cc}]/u.test(n)) return false;
   const folded = fold(n);
-  if (folded.length === 0) return false;
+  // Mirrors the server: at least 8 characters besides spaces and "- _ .".
+  if ([...folded].length < 8) return false;
   if (COMMON.has(n.toLowerCase()) || COMMON.has(folded) || isRepetition(folded) || isRun(folded)) return false;
   return !mostlyMadeOf(folded, SERVICE_WORDS) && !mostlyMadeOf(folded, personalWords(context));
 }

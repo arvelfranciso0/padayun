@@ -91,6 +91,9 @@ const COMMON = new Set([
 const SERVICE_WORDS = ["padayon", "padayun"];
 
 /** Lowercased, with spaces and the usual separators taken out: "Pass word-1234" and "password1234" are one password. */
+/** Characters left once spaces and "- _ ." are taken out: the same 8 that `mostlyMadeOf` asks to remain. */
+const MEANINGFUL_MIN = 8;
+
 const fold = (s: string) => s.toLowerCase().replace(/[\s\-_.]+/g, "");
 
 /** One character, or one short chunk, over and over: "aaaaaaaaaaaa", "abcabcabcabc", "ha ha ha ha ha ". */
@@ -155,6 +158,10 @@ export function passwordProblem(password: string, context: PasswordContext = {})
   }
 
   const folded = fold(normalisePassword(password));
+  // Spaces and the separators fold drops ("- _ .") are welcome between words, but they aren't the password.
+  if ([...folded].length < MEANINGFUL_MIN) {
+    return weak("Most of that is spaces or dashes. Put words, letters or numbers in it too.");
+  }
   if (COMMON.has(normalisePassword(password).toLowerCase()) || COMMON.has(folded) || isRepetition(folded) || isRun(folded)) {
     return weak("That password is too common or too easy to guess. Try a few words that mean something only to you.");
   }

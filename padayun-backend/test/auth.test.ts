@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { createApp } from "../src/app.js";
 import { APP_ORIGIN } from "../src/auth/index.js";
+import { REFUSAL_FLOOR_MS } from "../src/auth/password-hash.js";
 import { createDatabase } from "../src/db/index.js";
 import { CODE_LIMITS, createAccountLimits, delayAfter } from "../src/auth/account-limits.js";
 import { account, authCodeFailure, authCodeSend, session, topic, user, verification } from "../src/db/schema/index.js";
@@ -418,7 +419,7 @@ describe.skipIf(!url)("auth", () => {
   });
 
   describe("hardening", () => {
-    it.each(["/sign-in/email-otp", "/request-password-reset", "/reset-password", "/change-email"])(
+    it.each(["/sign-in/email-otp", "/request-password-reset", "/reset-password", "/change-email", "/verify-password"])(
       "switches off the unused endpoint %s",
       async (path) => {
         const res = await request(app).post(`/api/auth${path}`).set(FROM_APP).send({ email: EMAIL });
@@ -893,6 +894,21 @@ describe.skipIf(!url)("auth", () => {
       expect((await signIn()).status).toBe(200); // and it still opens the account
     });
 
+    it("takes as long to refuse an unknown email as a wrong password, on an old hash or a new one", async () => {
+      await signedUpAndVerified();
+      const refusedIn = async (email: string) => {
+        const started = performance.now();
+        const res = await request(app).post("/api/auth/sign-in/email").set(FROM_APP).send({ email, password: WRONG_PASSWORD });
+        expect(res.status).toBe(401);
+        return performance.now() - started;
+      };
+
+      expect(await refusedIn("nobody-here@example.test")).toBeGreaterThanOrEqual(REFUSAL_FLOOR_MS - 2);
+      expect(await refusedIn(EMAIL)).toBeGreaterThanOrEqual(REFUSAL_FLOOR_MS - 2);
+      await database.db.update(account).set({ password: await scryptHash(PASSWORD) }).where(eq(account.providerId, "credential"));
+      expect(await refusedIn(EMAIL)).toBeGreaterThanOrEqual(REFUSAL_FLOOR_MS - 2);
+    });
+
     it("won't change the password to the current one", async () => {
       const phone = await signedUpAndVerified();
 
@@ -948,7 +964,8 @@ describe.skipIf(!url)("auth", () => {
       expect((await signIn(undefined, "physics notes 303")).status).toBe(200);
     });
 
-    describe("wrong passwords, per account", () => {
+    // Each refused sign-in takes REFUSAL_FLOOR_MS, and these make a dozen or more.
+    describe("wrong passwords, per account", { timeout: 30_000 }, () => {
       const { wrongPasswords: RULE } = CODE_LIMITS;
       let spread: ReturnType<typeof createApp>;
       let ip = 0;
