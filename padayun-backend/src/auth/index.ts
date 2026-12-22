@@ -20,6 +20,9 @@ import { isStrongEnough, PASSWORD_LENGTH, WEAK_PASSWORD_MESSAGE } from "./passwo
 /** The app's URL scheme (app.json `scheme`). The Expo client sends it as the request's origin. */
 export const APP_ORIGIN = "padayunmobile://";
 
+/** Expo Go's scheme: a development build of the app opened in Expo Go sends exp://<host>:<port>. */
+export const EXPO_GO_ORIGIN = "exp://";
+
 /**
  * The client IP, as Express worked it out under `trust proxy`. The
  * `clientIp` middleware sets this header on every request, replacing anything
@@ -33,6 +36,8 @@ export type AuthSettings = {
   baseURL: string;
   /** Browser origins allowed to call auth: the same list as CORS_ORIGINS. */
   webOrigins: string[];
+  /** Trust Expo Go (exp://). Development only: a release build is padayunmobile://. */
+  trustExpoGo: boolean;
 };
 
 /**
@@ -329,9 +334,11 @@ export function createAuth({ db, settings, mailer }: { db: Database; settings: A
     secret: settings.secret,
     baseURL: settings.baseURL,
     database: drizzleAdapter(db, { provider: "pg", schema, transaction: true }),
-    // The Expo plugin adds exp:// (Expo Go) itself, but only when
-    // process.env.NODE_ENV is exactly "development": unset is not enough.
-    trustedOrigins: [APP_ORIGIN, ...settings.webOrigins],
+    // Expo Go is listed here, not left to the Expo plugin. The plugin adds
+    // exp:// after Better Auth has copied this list, so requests see it but
+    // the step that emails a code after sign-up doesn't: that sign-up answered
+    // 200 and the code was never sent ("Invalid origin" in the log).
+    trustedOrigins: [APP_ORIGIN, ...(settings.trustExpoGo ? [EXPO_GO_ORIGIN] : []), ...settings.webOrigins],
     disabledPaths: DISABLED_PATHS,
     telemetry: { enabled: false },
 

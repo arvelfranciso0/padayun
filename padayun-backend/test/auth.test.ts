@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { APP_ORIGIN } from "../src/auth/index.js";
@@ -24,6 +24,8 @@ import { captureMailer, offlineAuth, TEST_SECRET, testAuth, testDatabaseUrl as u
 
 /** What the Expo client sends with every auth request (@better-auth/expo). */
 const FROM_APP = { "expo-origin": APP_ORIGIN };
+/** What Expo Go sends instead: exp://<this machine>:<Metro port>. */
+const EXPO_GO = "exp://192.168.1.20:8081";
 const EMAIL = "mika@uni.edu";
 const PASSWORD = "biology101";
 /** A password that isn't the account's, for the refusals. */
@@ -426,6 +428,43 @@ describe.skipIf(!url)("auth", () => {
 
       expect(evil.status).toBe(403);
       expect(web.status).toBe(200);
+    });
+
+    it("lets Expo Go sign up in development, and sends it the code", async () => {
+      // Start auth the way development does: the Expo plugin reads NODE_ENV
+      // when auth starts. Trusting exp:// through the plugin alone let this
+      // sign-up answer 200 while the code email was refused as "Invalid origin".
+      const previous = process.env.NODE_ENV;
+      process.env.NODE_ENV = "development";
+      const auth = testAuth(database.db, mail.mailer, { trustExpoGo: true });
+      try {
+        await auth.$context;
+      } finally {
+        process.env.NODE_ENV = previous;
+      }
+      const devApp = createApp({
+        config: { CORS_ORIGINS: [WEB_ORIGIN], TRUST_PROXY: 0 },
+        checks: { database: database.ping },
+        auth,
+      });
+
+      const res = await request(devApp)
+        .post("/api/auth/sign-up/email")
+        .set({ "expo-origin": EXPO_GO })
+        .send({ name: "Mika Larsen", email: EMAIL, password: PASSWORD });
+
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => expect(mail.codeFor(EMAIL)).toMatch(/^\d{6}$/));
+    });
+
+    it("refuses Expo Go when it isn't trusted, as in production", async () => {
+      const res = await request(app)
+        .post("/api/auth/sign-up/email")
+        .set({ "expo-origin": EXPO_GO })
+        .send({ name: "Mika Larsen", email: EMAIL, password: PASSWORD });
+
+      expect(res.status).toBe(403);
+      expect(mail.sent).toHaveLength(0);
     });
 
     it("limits login attempts per client, and a forged IP header doesn't reset the count", async () => {

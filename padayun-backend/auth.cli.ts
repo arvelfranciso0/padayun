@@ -13,6 +13,6 @@ import { logMailer } from "./src/lib/mailer.js";
  */
 export const auth = createAuth({
   db: createDatabase("postgresql://localhost/unused").db,
-  settings: { secret: "cli-only-not-a-real-secret-0123456789", baseURL: "http://localhost:3000", webOrigins: [] },
+  settings: { secret: "cli-only-not-a-real-secret-0123456789", baseURL: "http://localhost:3000", webOrigins: [], trustExpoGo: false },
   mailer: logMailer,
 });
