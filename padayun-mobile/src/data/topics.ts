@@ -5,6 +5,7 @@ import { authClient } from '@/lib/auth';
 import { addYears, type CalendarDate, daysBetween, shortDay, today, weekdayPlural } from '@/lib/calendar-date';
 
 import { type CoverKey, KIND_COVER } from './images';
+import { refreshPlans } from './plan-keys';
 
 /** The API's topic kinds, in the wizard's order. */
 export const TOPIC_KINDS = ['exam', 'discussion', 'presentation', 'assignment', 'certification', 'personal'] as const;
@@ -38,6 +39,8 @@ export type ApiTopic = {
   analysedCount: number;
   /** Files waiting to be analysed or being analysed now. */
   analysingCount: number;
+  /** Whether the scheduler has built a plan: its nights come from GET /api/topics/:id/plan. */
+  hasPlan: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -114,7 +117,8 @@ export function useUpdateTopic(id: string) {
       (await api<{ topic: ApiTopic }>(`/api/topics/${encodeURIComponent(id)}`, { method: 'PATCH', body: changes })).topic,
     onSuccess: async (topic) => {
       queryClient.setQueryData(keys.one(userId, topic.id), topic);
-      await queryClient.invalidateQueries({ queryKey: keys.list(userId), exact: true });
+      // New minutes or rest days can leave the plan out of date.
+      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.list(userId), exact: true }), refreshPlans(queryClient, userId)]);
     },
   });
 }
@@ -125,8 +129,11 @@ export function useUpdateTopic(id: string) {
  */
 export type TopicStage = 'planned' | 'analysed' | 'analysing' | 'uploaded' | 'no-materials';
 
-/** The stage a topic's files put it in, and the line Home shows for it. Plans are milestone 7. */
+/** The stage a topic is in, and the line Home shows for it. */
 function stageOf(topic: ApiTopic): { stage: TopicStage; note: string } {
+  if (topic.hasPlan) {
+    return { stage: 'planned', note: topic.analysingCount > 0 ? `Plan ready · reading ${filesLabel(topic.analysingCount)}` : 'Plan ready' };
+  }
   if (topic.analysingCount > 0) return { stage: 'analysing', note: `Analysing ${filesLabel(topic.analysingCount)}` };
   if (topic.analysedCount > 0) return { stage: 'analysed', note: `${filesLabel(topic.analysedCount)} analysed` };
   if (topic.materialCount > 0) return { stage: 'uploaded', note: `${filesLabel(topic.materialCount)} · not analysed yet` };
@@ -180,7 +187,9 @@ export function viewTopic(topic: ApiTopic, now: CalendarDate = today()): TopicVi
     materialCount: topic.materialCount,
     analysedCount: topic.analysedCount,
     analysingCount: topic.analysingCount,
-    blurb: `${topic.minutesPerNight} minutes a night, ${restDays(topic.restWeekdays)}. Add your handouts, slides or notes and the plan is built from them. The deadline stays on ${when}.`,
+    blurb: topic.hasPlan
+      ? `${topic.minutesPerNight} minutes a night, ${restDays(topic.restWeekdays)}, planned from your own files. The deadline stays on ${when}.`
+      : `${topic.minutesPerNight} minutes a night, ${restDays(topic.restWeekdays)}. Add your handouts, slides or notes and the plan is built from them. The deadline stays on ${when}.`,
     minutesPerNight: topic.minutesPerNight,
     progress: 0,
   };

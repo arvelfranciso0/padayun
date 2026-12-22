@@ -21,11 +21,13 @@ import {
   type RunwayDay,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { CONCEPT_LIST, SECTIONS, SESSIONS_CALM, WEAK_AREAS, type ConceptState } from '@/data/fixtures';
+import { hoursMinutes } from '@/data/analysis';
 import { COVERS, artForSection } from '@/data/images';
+import { type ApiPlan, partLabel, type PlanNight, planNights, SESSION_LABEL, sessionTitle, usePlan } from '@/data/plans';
 import { filesLabel, type TopicView, useTopic, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { ApiError, errorMessage } from '@/lib/api';
+import { type CalendarDate, shortDay, today, weekday } from '@/lib/calendar-date';
 import { goBack } from '@/lib/navigation';
 
 export default function TopicDetail() {
@@ -48,7 +50,7 @@ export default function TopicDetail() {
     );
   }
 
-  return <TopicScreen topic={viewTopic(query.data)} />;
+  return <TopicScreen topic={viewTopic(query.data)} deadline={query.data.deadline} />;
 }
 
 /** Gone, or never this user's: the API answers both with 404, and retrying can't change it. */
@@ -56,9 +58,7 @@ function isNotFound(error: unknown) {
   return error instanceof ApiError && error.status === 404;
 }
 
-function TopicScreen({ topic }: { topic: TopicView }) {
-  // The planned body is still the design's sample (fixtures) until the
-  // scheduler builds real plans (milestone 7); no real topic reaches it yet.
+function TopicScreen({ topic, deadline }: { topic: TopicView; deadline: CalendarDate }) {
   const hasPlan = topic.stage === 'planned';
 
   const footer = hasPlan ? (
@@ -66,8 +66,6 @@ function TopicScreen({ topic }: { topic: TopicView }) {
       label="See the full plan"
       onPress={() => router.push({ pathname: '/topic/[id]/plan', params: { id: topic.id } })}
     />
-  ) : topic.stage === 'planned' ? (
-    <PrimaryButton label="Open tonight" onPress={() => router.push('/tonight')} />
   ) : (
     <PrimaryButton
       label={
@@ -97,7 +95,7 @@ function TopicScreen({ topic }: { topic: TopicView }) {
       }
       footer={footer}>
       <TopicIntro topic={topic} />
-      {hasPlan ? <PlannedBody id={topic.id} /> : <StageNote topic={topic} />}
+      {hasPlan ? <PlannedBody topic={topic} deadline={deadline} /> : <StageNote topic={topic} />}
     </HeroScreen>
   );
 }
@@ -161,108 +159,99 @@ function TopicIntro({ topic }: { topic: TopicView }) {
   );
 }
 
-/** Everything a topic with a built plan shows: runway, tonight, weak areas, sections. */
-function PlannedBody({ id }: { id: string }) {
+/** Everything a topic with a built plan shows: the runway, the next night's sessions, and the sections. */
+function PlannedBody({ topic, deadline }: { topic: TopicView; deadline: CalendarDate }) {
   const p = usePalette();
+  const plan = usePlan(topic.id);
+  const id = topic.id;
+  const openPlan = () => router.push({ pathname: '/topic/[id]/plan', params: { id } });
 
-  const conceptState = new Map(CONCEPT_LIST);
-  const stateLabel: Record<ConceptState, { text: string; color: string }> = {
-    done: { text: 'Learned', color: p.ink },
-    now: { text: 'Tonight', color: p.ink },
-    weak: { text: 'Shaky', color: p.flare },
-    todo: { text: 'To go', color: p.dim },
-  };
+  if (plan.isError) return <LoadError message={errorMessage(plan.error)} onRetry={() => plan.refetch()} />;
+  if (plan.data === undefined) return <Loading label="Loading the plan" />;
+  // Gone since the topic was read (deleted with its files on another device): say where things stand instead.
+  if (plan.data === null) return <StageNote topic={topic} />;
+
+  const now = today();
+  const nights = planNights(plan.data, deadline);
+  const ahead = nights.filter((n) => n.date >= now && n.kind === 'study');
+  const left = ahead.reduce((sum, n) => sum + n.minutes, 0);
+  const next = ahead[0];
+  const sections = sectionsOf(plan.data);
 
   return (
     <>
       <InkPanel style={{ marginHorizontal: 20, padding: 20, paddingBottom: 14, gap: 16, overflow: 'hidden' }}>
         <PanelGlow style={{ right: -40, top: -60, width: 180, height: 180 }} />
         <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' }}>
-          <View style={{ gap: 4 }}>
+          <View style={{ gap: 4, flex: 1 }}>
             <Txt role="display" size={17} color="#fff">
               Runway
             </Txt>
             <Txt size={13} color="rgba(255,255,255,0.85)">
-              3 of 8 systems learned · 38%
+              {ahead.length ? `${hoursMinutes(left)} over ${ahead.length === 1 ? '1 night' : `${ahead.length} nights`}` : 'Every planned night is done'}
             </Txt>
           </View>
           <View style={{ alignItems: 'flex-end' }}>
             <Txt role="displayBold" size={44} lh={46} tracking={-1.8} color="#fff">
-              12
+              {String(Math.max(topic.days, 0))}
             </Txt>
             <Txt role="mono" size={9.5} tracking={1.8} color="rgba(255,255,255,0.85)">
-              DAYS LEFT
+              {topic.days === 1 ? 'DAY LEFT' : 'DAYS LEFT'}
             </Txt>
           </View>
         </View>
-        <RunwayBar days={RUNWAY} />
+        <RunwayBar days={runway(nights, now, deadline)} />
       </InkPanel>
 
-      <View style={{ gap: 14 }}>
-        <SectionHead title="Up next" link="See plan" onLink={() => router.push({ pathname: '/topic/[id]/plan', params: { id } })} />
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 12, paddingHorizontal: 20, paddingBottom: 8 }}>
-          {SESSIONS_CALM.map((s) => (
-            <SessionCard
-              key={s.n}
-              session={s}
-              onPress={() => router.push({ pathname: '/session/[id]', params: { id: String(s.n) } })}
-            />
-          ))}
-        </ScrollView>
-      </View>
+      {plan.data.stale ? (
+        <Pressable onPress={openPlan} accessibilityRole="link" style={{ marginHorizontal: 22 }}>
+          <Txt size={13} lh={19} color={p.dim}>
+            Your settings have changed since this plan was built.{' '}
+            <Txt role="bodySemi" size={13} color={p.ink}>
+              Rebuild it
+            </Txt>
+          </Txt>
+        </Pressable>
+      ) : null}
 
-      <View style={{ gap: 10 }}>
-        <SectionHead title="Weak areas" meta={`${WEAK_AREAS.length} to drill`} metaColor={p.flare} />
-        <View style={{ paddingHorizontal: 20, gap: 8 }}>
-          {WEAK_AREAS.map((w) => (
-            <View
-              key={w.name}
-              style={{
-                borderRadius: Radius.sm,
-                paddingVertical: 14,
-                paddingHorizontal: 16,
-                backgroundColor: p.flareSoft,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 12,
-              }}>
-              <View style={{ flex: 1, gap: 2 }}>
-                <Txt role="bodySemi" size={14.5}>
-                  {w.name}
-                </Txt>
-                <Txt size={12.5} color={p.dim}>
-                  {w.note}
-                </Txt>
-              </View>
-              <Txt role="mono" size={11.5} color={p.flare}>
-                {w.v}
-              </Txt>
-            </View>
-          ))}
+      {next ? (
+        <View style={{ gap: 14 }}>
+          <SectionHead title={next.date === now ? 'Tonight' : `Next · ${shortDay(next.date)}`} link="See plan" onLink={openPlan} />
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 12, paddingHorizontal: 20, paddingBottom: 8 }}>
+            {next.sessions.map((s, i) => (
+              <SessionCard
+                key={s.id}
+                source={artForSection(s.section.title)}
+                session={{
+                  n: i + 1,
+                  type: SESSION_LABEL[s.type],
+                  title: sessionTitle(s),
+                  min: `${s.minutes} min`,
+                  src: [s.section.fileName, partLabel(s)].filter(Boolean).join(' · '),
+                  art: 'nervous',
+                }}
+                onPress={openPlan}
+              />
+            ))}
+          </ScrollView>
         </View>
-      </View>
+      ) : null}
 
       <View style={{ gap: 10 }}>
-        <SectionHead
-          title="Sections"
-          link="Materials"
-          onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id } })}
-        />
+        <SectionHead title="Sections" link="Materials" onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id } })} />
         <View style={{ paddingHorizontal: 20, gap: 8 }}>
-          {SECTIONS.map(([name, concepts, est]) => {
-            const st = conceptState.get(name) ?? 'todo';
-            const label = stateLabel[st];
-
+          {sections.map((section) => {
+            const tonight = section.starts === now;
             return (
               <View
-                key={name}
+                key={section.id}
                 style={{
                   borderRadius: Radius.sm,
-                  backgroundColor: st === 'now' ? p.soft : p.card,
-                  borderWidth: st === 'now' ? 0 : 1,
+                  backgroundColor: tonight ? p.soft : p.card,
+                  borderWidth: tonight ? 0 : 1,
                   borderColor: p.line,
                   padding: 8,
                   paddingRight: 16,
@@ -270,17 +259,17 @@ function PlannedBody({ id }: { id: string }) {
                   alignItems: 'center',
                   gap: 14,
                 }}>
-                <Thumb source={artForSection(name)} width={58} height={48} radius={12} />
+                <Thumb source={artForSection(section.title)} width={58} height={48} radius={12} />
                 <View style={{ flex: 1, gap: 2 }}>
-                  <Txt role="bodySemi" size={14.5}>
-                    {name}
+                  <Txt role="bodySemi" size={14.5} numberOfLines={2}>
+                    {section.title}
                   </Txt>
                   <Txt role="mono" size={10.5} color={p.dim}>
-                    {`${concepts} concepts · ${est}`}
+                    {`${section.minutes} min with review`}
                   </Txt>
                 </View>
-                <Txt role="mono" size={10.5} color={label.color}>
-                  {label.text}
+                <Txt role="mono" size={10.5} color={tonight ? p.ink : p.dim}>
+                  {tonight ? 'Tonight' : section.starts < now ? `From ${shortDay(section.starts)}` : `Starts ${shortDay(section.starts)}`}
                 </Txt>
               </View>
             );
@@ -289,6 +278,37 @@ function PlannedBody({ id }: { id: string }) {
       </View>
     </>
   );
+}
+
+/** Each planned section once, in reading order: its minutes, review included, and its first night. */
+function sectionsOf(plan: ApiPlan) {
+  const byId = new Map<string, { id: string; title: string; minutes: number; starts: CalendarDate }>();
+  for (const s of plan.sessions) {
+    const entry = byId.get(s.section.id) ?? { id: s.section.id, title: s.section.title, minutes: 0, starts: s.on };
+    entry.minutes += s.minutes;
+    byId.set(s.section.id, entry);
+  }
+  return [...byId.values()];
+}
+
+const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+/**
+ * Fourteen days of the plan around today (three behind it, where there
+ * are), and the deadline when it falls inside them. Bar height is minutes.
+ */
+function runway(nights: PlanNight[], now: CalendarDate, deadline: CalendarDate): RunwayDay[] {
+  const todayAt = nights.findIndex((n) => n.date >= now);
+  const from = Math.max(0, (todayAt === -1 ? nights.length : todayAt) - 3);
+  const shown = nights.slice(from, from + 14);
+  const days: RunwayDay[] = shown.map((n) => ({
+    label: DAY_LETTERS[weekday(n.date)]!,
+    min: n.minutes,
+    today: n.date === now,
+    off: n.kind === 'rest',
+  }));
+  if (from + 14 >= nights.length) days.push({ label: DAY_LETTERS[weekday(deadline)]!, min: 70, deadline: true });
+  return days;
 }
 
 /** A topic without a plan says where it is, plainly, instead of showing an empty schedule. */
@@ -321,8 +341,9 @@ function StageNote({ topic }: { topic: TopicView }) {
             icon: 'book' as const,
           }
         : {
-            title: `${Math.round(topic.progress * 100)}% learned`,
-            body: `${topic.note}. Tonight's sessions for this topic are on the Tonight tab.`,
+            // Planned, but the plan is gone since the topic was read: say so, and where to build it again.
+            title: 'No plan right now',
+            body: 'This topic’s plan isn’t there any more. Build it again from What we found.',
             icon: 'moon' as const,
           };
 
@@ -358,16 +379,3 @@ function StageNote({ topic }: { topic: TopicView }) {
     </View>
   );
 }
-
-/** Fourteen nights plus the deadline. Bar height is minutes; 70 is the tallest. */
-const RUNWAY: RunwayDay[] = [
-  { label: 'S', min: 35, done: true },
-  { label: 'S', min: 0, off: true },
-  { label: 'M', min: 40, done: true },
-  { label: 'T', min: 40, today: true },
-  ...['W', 'T', 'F', 'S', 'S', 'M', 'T', 'W', 'T', 'F'].map((label, i) => ({
-    label,
-    min: [44, 40, 40, 30, 0, 46, 40, 40, 52, 34][i],
-  })),
-  { label: 'S', min: 70, deadline: true },
-];

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
-import { analysisRun, concept, material, materialPage, section, topic, uploadGrant, user } from "../src/db/schema/index.js";
+import { analysisRun, concept, material, materialPage, plan, section, sessionBlock, topic, uploadGrant, user } from "../src/db/schema/index.js";
 import { captureMailer, testAuth, testDatabaseUrl as url } from "./support.js";
 
 /**
@@ -68,9 +68,11 @@ describe.skipIf(!url)("database", () => {
       "concept",
       "material",
       "material_page",
+      "plan",
       "rate_limit",
       "section",
       "session",
+      "session_block",
       "topic",
       "upload_grant",
       "user",
@@ -226,6 +228,42 @@ describe.skipIf(!url)("database", () => {
 
       expect(await violation(at(0, 5, 4))).toBe("concept_page_range");
       expect(await violation(at(1, 0, 4))).toBe("concept_page_start_positive");
+    });
+  });
+
+  describe("plans", () => {
+    const newPlan = async () => {
+      const [m] = await newMaterial();
+      const [s] = await database.db
+        .insert(section)
+        .values({ materialId: m!.id, title: "Cells", sortOrder: 0, estimatedMinutes: 20 })
+        .returning();
+      const values = { topicId: m!.topicId, startsOn: "2026-08-26", minutesPerNight: 40, restWeekdays: [0], neededMinutes: 25, sectionsKey: "k" };
+      const [p] = await database.db.insert(plan).values(values).returning();
+      return { plan: p!, section: s!, values };
+    };
+
+    it("is one per topic", async () => {
+      const { values } = await newPlan();
+
+      expect(await violation(database.db.insert(plan).values(values))).toBe("plan_topic_id_key");
+    });
+
+    it("refuses a session with no minutes, a part past its parts, or a concept range that runs backwards", async () => {
+      const { plan: p, section: s } = await newPlan();
+      const at = (sortOrder: number, values: Partial<typeof sessionBlock.$inferInsert>) =>
+        database.db
+          .insert(sessionBlock)
+          .values({ planId: p.id, sectionId: s.id, on: "2026-08-26", sortOrder, type: "learn", minutes: 20, ...values });
+
+      await at(0, { firstConcept: 0, lastConcept: 1 });
+      expect(await violation(at(1, { minutes: 0 }))).toBe("session_block_minutes_positive");
+      expect(await violation(at(2, { part: 3, parts: 2 }))).toBe("session_block_part");
+      expect(await violation(at(3, { part: 0 }))).toBe("session_block_part");
+      expect(await violation(at(4, { firstConcept: 2, lastConcept: 1 }))).toBe("session_block_concepts");
+      expect(await violation(at(5, { firstConcept: 0 }))).toBe("session_block_concepts");
+      expect(await violation(at(6, { firstConcept: -1, lastConcept: 0 }))).toBe("session_block_concepts");
+      expect(await violation(at(0, {}))).toBe("session_block_plan_id_on_sort_order_unique");
     });
   });
 

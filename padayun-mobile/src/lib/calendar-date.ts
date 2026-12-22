@@ -51,6 +51,12 @@ export function studyNights(from: CalendarDate, deadline: CalendarDate, restWeek
   return nights;
 }
 
+/** `date` moved by `days` (negative for earlier). */
+export function addDays(date: CalendarDate, days: number): CalendarDate {
+  const moved = new Date(utc(date) + days * DAY_MS);
+  return calendarDate(moved.getUTCFullYear(), moved.getUTCMonth() + 1, moved.getUTCDate());
+}
+
 /** 0 = Sunday, as the API counts rest days. */
 export function weekday(date: CalendarDate): number {
   return new Date(utc(date)).getUTCDay();
@@ -72,6 +78,16 @@ export function shortDay(date: CalendarDate, now: CalendarDate = today()): strin
   const { year, month, day } = parts(date);
   const label = `${WEEKDAYS[weekday(date)]!.slice(0, 3)} ${day} ${MONTHS[month - 1]!.slice(0, 3)}`;
   return year === parts(now).year ? label : `${label} ${year}`;
+}
+
+/**
+ * "Tue 29 Dec – Sat 2 Jan 2027": the year is said once, on the end, and only
+ * when it isn't this one (or the range crosses into another year).
+ */
+export function dayRange(from: CalendarDate, to: CalendarDate, now: CalendarDate = today()): string {
+  if (from === to) return shortDay(from, now);
+  const start = parts(from).year === parts(to).year ? shortDay(from, from) : shortDay(from, now);
+  return `${start} – ${shortDay(to, now)}`;
 }
 
 /** "Tuesday 22 December". */

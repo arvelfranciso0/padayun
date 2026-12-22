@@ -1,13 +1,16 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 
 import {
   AccordionCard,
   Card,
   DetailLine,
+  EmptyState,
   Header,
   Icon,
+  LoadError,
+  Loading,
   Meter,
   PageScreen,
   PillTabs,
@@ -18,86 +21,178 @@ import {
   Txt,
 } from '@/components/pad';
 import { Radius, SessionTypeColor } from '@/constants/theme';
-import { FILES, PLAN_NIGHTS, SECTIONS, hm, neededMinutes, topicById } from '@/data/fixtures';
-import { SECTION_ART, artForSection } from '@/data/images';
+import { hoursMinutes } from '@/data/analysis';
+import { artForSection } from '@/data/images';
+import {
+  type ApiPlan,
+  type ApiPlanSession,
+  partLabel,
+  type PlanNight,
+  planNights,
+  SESSION_LABEL,
+  sessionTitle,
+  useBuildPlan,
+  usePlan,
+} from '@/data/plans';
+import { filesLabel, type TopicView, useTopic, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
+import { errorMessage } from '@/lib/api';
+import { dayRange, shortDay, today, weekday, weekdayPlural } from '@/lib/calendar-date';
 import { goBack } from '@/lib/navigation';
 
 const TABS = ['Night by night', 'Sections', 'Details'] as const;
 type Tab = (typeof TABS)[number];
 
+/** Plan overview: the nights the scheduler built, from today to the eve of the deadline. */
 export default function Plan() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const topic = topicById(id);
+  const topic = useTopic(id);
+  const plan = usePlan(id);
+  const back = () => goBack({ pathname: '/topic/[id]', params: { id } });
+
+  if (topic.isError || plan.isError) {
+    return (
+      <PageScreen header={<Header title="Plan" onBack={back} />}>
+        <LoadError
+          message={errorMessage(topic.error ?? plan.error)}
+          onRetry={() => {
+            void topic.refetch();
+            void plan.refetch();
+          }}
+        />
+      </PageScreen>
+    );
+  }
+  if (!topic.data || plan.data === undefined) {
+    return (
+      <PageScreen header={<Header title="Plan" onBack={back} />}>
+        <Loading label="Loading the plan" />
+      </PageScreen>
+    );
+  }
+
+  const view = viewTopic(topic.data);
+  if (plan.data === null) {
+    return (
+      <PageScreen header={<Header title={view.title} onBack={back} />}>
+        <EmptyState
+          kicker="No plan yet"
+          head="Nothing planned for this topic yet"
+          body="The plan is built from the sections found in your files. Keep the ones you’ll be tested on, then build it."
+          cta="See what we found"
+          onPress={() => router.replace({ pathname: '/topic/[id]/analysis', params: { id } })}
+        />
+      </PageScreen>
+    );
+  }
+
+  return <PlanScreen topic={view} deadline={topic.data.deadline} plan={plan.data} onBack={back} />;
+}
+
+function PlanScreen({ topic, deadline, plan, onBack }: { topic: TopicView; deadline: string; plan: ApiPlan; onBack: () => void }) {
   const [tab, setTab] = useState<Tab>('Night by night');
+  const build = useBuildPlan(topic.id);
 
   return (
     <PageScreen
       header={
         <Header
           title={topic.title}
-          subtitle={topic.span}
-          onBack={() => goBack({ pathname: '/topic/[id]', params: { id: topic.id } })}
+          subtitle={dayRange(plan.startsOn, deadline)}
+          onBack={onBack}
           rightIcon="calendar"
           onRight={() => router.push('/calendar')}
         />
       }
-      footer={<PrimaryButton label="Start tonight" onPress={() => router.push('/tonight')} />}
+      footer={
+        plan.stale ? (
+          <PrimaryButton
+            label={build.isPending ? 'Rebuilding your plan…' : 'Rebuild my plan'}
+            disabled={build.isPending}
+            onPress={() => build.mutate()}
+          />
+        ) : (
+          <PrimaryButton label="See it on the calendar" onPress={() => router.push('/calendar')} />
+        )
+      }
       contentStyle={{ gap: 18 }}>
+      {plan.stale ? <StaleNote error={build.isError ? errorMessage(build.error) : undefined} /> : null}
       <PillTabs items={TABS} value={tab} onChange={setTab} />
-      {tab === 'Night by night' ? <Nights /> : null}
-      {tab === 'Sections' ? <Sections /> : null}
-      {tab === 'Details' ? <Details /> : null}
+      {tab === 'Night by night' ? <Nights topic={topic} deadline={deadline} plan={plan} /> : null}
+      {tab === 'Sections' ? <Sections plan={plan} /> : null}
+      {tab === 'Details' ? <Details topic={topic} plan={plan} /> : null}
     </PageScreen>
   );
 }
 
-function Nights() {
+/** The plan still stands, but was built from settings the student has since changed. */
+function StaleNote({ error }: { error?: string }) {
   const p = usePalette();
-  const nights = PLAN_NIGHTS.filter((n) => n.min > 0).length;
-  const minutes = PLAN_NIGHTS.reduce((sum, n) => sum + n.min, 0);
+  return (
+    <View style={{ marginHorizontal: 20, borderRadius: Radius.sm, backgroundColor: p.soft, padding: 14, gap: 4 }}>
+      <Txt role="bodySemi" size={14}>
+        This plan is out of date
+      </Txt>
+      <Txt size={13} lh={19} color={p.dim}>
+        Your minutes, rest days or sections have changed since it was built. Rebuild it to plan with what&apos;s there now.
+      </Txt>
+      {error ? (
+        <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert">
+          {error}
+        </Txt>
+      ) : null}
+    </View>
+  );
+}
+
+/** Nights from today on, rest days and free runs folded in, then the deadline. */
+function Nights({ topic, deadline, plan }: { topic: TopicView; deadline: string; plan: ApiPlan }) {
+  const p = usePalette();
+  const now = today();
+  const ahead = planNights(plan, deadline).filter((n) => n.date >= now);
+  const study = ahead.filter((n) => n.kind === 'study');
+  const heaviest = Math.max(plan.minutesPerNight, ...study.map((n) => n.minutes));
+  const left = study.reduce((sum, n) => sum + n.minutes, 0);
 
   return (
     <>
-      <SectionHead title={`${nights} nights to the exam`} meta={hm(minutes)} />
+      <SectionHead
+        title={study.length === 1 ? '1 planned night' : `${study.length} planned nights`}
+        meta={hoursMinutes(left)}
+      />
 
       <View style={{ gap: 10 }}>
-        {PLAN_NIGHTS.map((night, i) => {
-          if (night.min === 0) {
-            return (
-              <AccordionCard
-                key={night.d}
-                tone="rest"
-                kicker={`${night.d} · Rest`}
-                title="You marked Sundays off"
-              />
-            );
-          }
-
-          const [lead, ...others] = night.sessions;
-          const heavy = night.w === 'Heaviest';
-
-          return (
+        {study.length === 0 ? (
+          <Txt size={14} lh={21} color={p.dim} style={{ paddingHorizontal: 22 }}>
+            Every night of this plan is behind you. Padayon lang.
+          </Txt>
+        ) : null}
+        {foldFree(ahead).map((item, i) =>
+          item.kind === 'free' ? (
             <AccordionCard
-              key={night.d}
-              initiallyOpen={i === 0}
-              source={night.art ? SECTION_ART[night.art] : undefined}
-              kicker={`${night.w ? `${night.w} · ` : ''}${night.d} · ${night.min} min`}
-              kickerColor={night.w === 'Tonight' || heavy ? p.ink : undefined}
-              title={others.length ? `${lead.title} +${others.length}` : lead.title}>
-              <Meter value={night.min / 70} height={4} />
-              {night.sessions.map((s) => (
-                <DetailLine
-                  key={s.title}
-                  label={s.type}
-                  labelColor={p[SessionTypeColor[s.type]]}
-                  text={s.title}
-                  aside={`${s.min} min`}
-                />
-              ))}
-            </AccordionCard>
-          );
-        })}
+              key={item.from}
+              tone="rest"
+              kicker={`${dayRange(item.from, item.to)} · Free`}
+              title="Nothing planned: the work fits in the nights before"
+            />
+          ) : item.night.kind === 'rest' ? (
+            <AccordionCard
+              key={item.night.date}
+              tone="rest"
+              kicker={`${shortDay(item.night.date)} · Rest`}
+              title={`You marked ${weekdayPlural(weekday(item.night.date))} off`}
+            />
+          ) : (
+            <StudyNight
+              key={item.night.date}
+              night={item.night}
+              heaviest={heaviest}
+              tonight={item.night.date === now}
+              isHeaviest={item.night.minutes === heaviest && heaviest > plan.minutesPerNight}
+              open={i === 0}
+            />
+          ),
+        )}
 
         <View
           style={{
@@ -123,10 +218,10 @@ function Nights() {
           </View>
           <View style={{ flex: 1, gap: 3 }}>
             <Txt role="mono" size={10.5} color="rgba(255,255,255,0.88)">
-              Deadline · 08:00
+              Deadline · it doesn’t move
             </Txt>
             <Txt role="bodySemi" size={15} color="#fff">
-              Sat 6 Sep · exam
+              {`${topic.when} · ${topic.kindLabel.toLowerCase()}`}
             </Txt>
           </View>
         </View>
@@ -135,32 +230,92 @@ function Nights() {
   );
 }
 
-function Sections() {
+function StudyNight({
+  night,
+  heaviest,
+  tonight,
+  isHeaviest,
+  open,
+}: {
+  night: PlanNight;
+  heaviest: number;
+  tonight: boolean;
+  isHeaviest: boolean;
+  open: boolean;
+}) {
   const p = usePalette();
-  const total = SECTIONS.reduce((sum, s) => sum + parseInt(s[2], 10), 0);
-  const heaviest = Math.max(...SECTIONS.map((s) => parseInt(s[2], 10)));
+  const [lead, ...others] = night.sessions as [ApiPlanSession, ...ApiPlanSession[]];
+  const fact = tonight ? 'Tonight · ' : isHeaviest ? 'Heaviest · ' : '';
+
+  return (
+    <AccordionCard
+      initiallyOpen={open}
+      source={artForSection(lead.section.title)}
+      kicker={`${fact}${shortDay(night.date)} · ${night.minutes} min`}
+      kickerColor={tonight || isHeaviest ? p.ink : undefined}
+      title={others.length ? `${sessionTitle(lead)} +${others.length}` : sessionTitle(lead)}>
+      <Meter value={night.minutes / heaviest} height={4} />
+      {night.sessions.map((s) => (
+        <DetailLine
+          key={s.id}
+          label={SESSION_LABEL[s.type]}
+          labelColor={p[SessionTypeColor[SESSION_LABEL[s.type]]]}
+          text={[sessionTitle(s), partLabel(s)].filter(Boolean).join(' · ')}
+          aside={`${s.minutes} min`}
+        />
+      ))}
+    </AccordionCard>
+  );
+}
+
+type Folded = { kind: 'night'; night: PlanNight } | { kind: 'free'; from: string; to: string };
+
+/** Runs of free nights as one card, so a plan that finishes early doesn't list a week of nothing. */
+function foldFree(nights: PlanNight[]): Folded[] {
+  const out: Folded[] = [];
+  for (const night of nights) {
+    const last = out.at(-1);
+    if (night.kind === 'free' && last?.kind === 'free') last.to = night.date;
+    else if (night.kind === 'free') out.push({ kind: 'free', from: night.date, to: night.date });
+    else out.push({ kind: 'night', night });
+  }
+  return out;
+}
+
+/** Each kept section, in reading order: its planned minutes, review included, and the night it starts. */
+function Sections({ plan }: { plan: ApiPlan }) {
+  const p = usePalette();
+  const sections = new Map<string, { title: string; minutes: number; starts: string; concepts: Set<string> }>();
+  for (const s of plan.sessions) {
+    const entry = sections.get(s.section.id) ?? { title: s.section.title, minutes: 0, starts: s.on, concepts: new Set() };
+    entry.minutes += s.minutes;
+    for (const c of s.concepts) entry.concepts.add(c.id);
+    sections.set(s.section.id, entry);
+  }
+  const rows = [...sections.entries()];
+  const heaviest = Math.max(...rows.map(([, s]) => s.minutes));
 
   return (
     <>
-      <SectionHead title={`${SECTIONS.length} sections`} meta={`${hm(total)} before review`} />
+      <SectionHead title={rows.length === 1 ? '1 section' : `${rows.length} sections`} meta={`${hoursMinutes(plan.neededMinutes)} with review`} />
       <View style={{ paddingHorizontal: 20, gap: 8 }}>
-        {SECTIONS.map(([name, concepts, est]) => (
+        {rows.map(([id, s]) => (
           <Card
-            key={name}
+            key={id}
             style={{ borderRadius: Radius.sm, padding: 8, paddingRight: 16, flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-            <Thumb source={artForSection(name)} width={64} height={52} radius={12} />
+            <Thumb source={artForSection(s.title)} width={64} height={52} radius={12} />
             <View style={{ flex: 1, gap: 6 }}>
-              <Txt role="bodySemi" size={14.5}>
-                {name}
+              <Txt role="bodySemi" size={14.5} numberOfLines={2}>
+                {s.title}
               </Txt>
-              <Meter value={parseInt(est, 10) / heaviest} height={4} />
+              <Meter value={s.minutes / heaviest} height={4} />
             </View>
             <View style={{ alignItems: 'flex-end', gap: 2 }}>
               <Txt role="mono" size={11}>
-                {est}
+                {`${s.minutes} min`}
               </Txt>
               <Txt role="mono" size={10} color={p.dim}>
-                {`${concepts} concepts`}
+                {`from ${shortDay(s.starts)}`}
               </Txt>
             </View>
           </Card>
@@ -170,66 +325,40 @@ function Sections() {
   );
 }
 
-function Details() {
+function Details({ topic, plan }: { topic: TopicView; plan: ApiPlan }) {
   const p = usePalette();
-  const needed = neededMinutes([]);
-  const ready = FILES.filter((f) => f.st === 'ready' || f.st === 'mapping');
+  const nights = new Set(plan.sessions.map((s) => s.on)).size;
+  const files = [...new Set(plan.sessions.map((s) => s.section.fileName).filter((f): f is string => !!f))];
 
   return (
     <>
       <View style={{ paddingHorizontal: 20, flexDirection: 'row', gap: 10 }}>
-        <StatTile value={hm(needed)} label="Work, incl. review" filled />
-        <StatTile value="12" label="Days left" />
-        <StatTile value="40 min" label="A night" />
+        <StatTile value={hoursMinutes(plan.neededMinutes)} label="Work, incl. review" filled />
+        <StatTile value={String(nights)} label={nights === 1 ? 'Night planned' : 'Nights planned'} />
+        <StatTile value={`${plan.minutesPerNight} min`} label="A night" />
       </View>
 
       <View style={{ gap: 10 }}>
         <SectionHead
-          title="Built from"
+          title={`Built from ${filesLabel(files.length)}`}
           link="Materials"
-          onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id: 'bio101' } })}
+          onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id: topic.id } })}
         />
         <View style={{ paddingHorizontal: 20, gap: 8 }}>
-          {ready.map((f) => (
-            <Card
-              key={f.name}
-              style={{ borderRadius: Radius.sm, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          {files.map((name) => (
+            <Card key={name} style={{ borderRadius: Radius.sm, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <Icon name="file" color={p.ink} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Txt size={14} numberOfLines={1}>
-                  {f.name}
-                </Txt>
-                <Txt role="mono" size={10.5} color={p.dim}>
-                  {f.meta}
-                </Txt>
-              </View>
+              <Txt size={14} numberOfLines={1} style={{ flex: 1 }}>
+                {name}
+              </Txt>
             </Card>
           ))}
         </View>
       </View>
 
-      <Pressable
-        onPress={() => router.push('/wont-fit')}
-        style={{
-          marginHorizontal: 20,
-          borderRadius: Radius.sm,
-          borderWidth: 1,
-          borderColor: p.line,
-          padding: 16,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-        }}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Txt role="bodySemi" size={14}>
-            Fewer evenings than planned?
-          </Txt>
-          <Txt size={12.5} lh={18} color={p.dim}>
-            See what changes. The exam date never does.
-          </Txt>
-        </View>
-        <Icon name="forward" size={18} color={p.dim} />
-      </Pressable>
+      <Txt size={13} lh={19} color={p.dim} style={{ paddingHorizontal: 22 }}>
+        {`Built ${shortDay(today(new Date(plan.builtAt)))}. Each section is learned, then reviewed three days later. Change the minutes or sections on What we found, and rebuild.`}
+      </Txt>
     </>
   );
 }

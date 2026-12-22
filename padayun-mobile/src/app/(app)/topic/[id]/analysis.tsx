@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
@@ -22,12 +22,15 @@ import { Radius } from '@/constants/theme';
 import {
   type ApiSection,
   hoursMinutes,
+  MINUTES_MAX,
+  MINUTES_MIN,
   neededMinutes,
   suggestedMinutes,
   useAnalysis,
   useSetDropped,
 } from '@/data/analysis';
 import { artForSection } from '@/data/images';
+import { useBuildPlan, usePlan } from '@/data/plans';
 import { filesLabel, useTopic, useUpdateTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/api';
@@ -36,6 +39,12 @@ import { goBack } from '@/lib/navigation';
 
 /** How long the stepper waits after the last tap before saving, so a run of taps is one change. */
 const SAVE_AFTER_MS = 600;
+
+/** The fewest minutes a night, in the stepper's steps, that fit the work into the nights left; undefined when even the most doesn't. */
+function fitsAt(needed: number, nights: number): number | undefined {
+  const minutes = Math.ceil(needed / nights / 5) * 5;
+  return minutes <= MINUTES_MAX ? Math.max(minutes, MINUTES_MIN) : undefined;
+}
 
 /** "p. 12–14", "p. 3", or nothing when analysis couldn't place it. */
 function pagesRef(s: Pick<ApiSection, 'pageStart' | 'pageEnd'>): string | undefined {
@@ -55,6 +64,8 @@ export default function Analysis() {
   const analysis = useAnalysis(id);
   const setDropped = useSetDropped(id);
   const update = useUpdateTopic(id);
+  const plan = usePlan(id);
+  const build = useBuildPlan(id);
 
   // The stepper answers at once; the topic is saved once the taps stop.
   const saved = topic.data?.minutesPerNight;
@@ -125,13 +136,39 @@ export default function Analysis() {
   const capacity = nights * shown;
   const short = needed - capacity;
 
+  const reading = analysis.data.summary.inProgress;
+  const existing = plan.data;
+  const unchanged = existing && !existing.stale && shown === saved;
+  const openPlan = () => router.push({ pathname: '/topic/[id]/plan', params: { id } });
+  /** Saves minutes still waiting on the stepper's pause first, so the plan is built with what's on screen. */
+  const buildPlan = async () => {
+    try {
+      if (shown !== saved) await update.mutateAsync({ minutesPerNight: shown });
+      await build.mutateAsync();
+      router.replace({ pathname: '/topic/[id]/plan', params: { id } });
+    } catch {
+      // The refusal is shown under the minutes; nothing else to do here.
+    }
+  };
+  // The button says what's in the way, so a disabled one is never a mystery.
+  const footer = build.isPending ? (
+    <PrimaryButton label="Building your plan…" disabled />
+  ) : reading > 0 ? (
+    <PrimaryButton label={`Still reading ${filesLabel(reading)}`} disabled />
+  ) : kept === 0 ? (
+    <PrimaryButton label="Keep a section to plan" disabled />
+  ) : nights === 0 ? (
+    <PrimaryButton label="No nights left to plan" disabled />
+  ) : short > 0 ? (
+    <PrimaryButton label={`Won’t fit at ${shown} min a night`} disabled />
+  ) : unchanged ? (
+    <PrimaryButton label="See your plan" onPress={openPlan} />
+  ) : (
+    <PrimaryButton label={existing ? 'Rebuild my plan' : 'Build my plan'} onPress={() => void buildPlan()} />
+  );
+
   return (
-    <PageScreen
-      header={header}
-      footer={
-        // Plans are built by the scheduler, milestone 7: say so rather than open a sample plan.
-        <PrimaryButton label="Plans open in the next update" disabled />
-      }>
+    <PageScreen header={header} footer={footer}>
       <Txt size={15} lh={22} color={p.dim} style={{ paddingHorizontal: 22 }}>
         Remove anything that won&apos;t be on the exam. The plan is built from what is left.
       </Txt>
@@ -176,9 +213,21 @@ export default function Analysis() {
           note={suggested === undefined ? 'No study nights left before the deadline' : `${suggested} suggested, includes spaced review`}
         />
         {nights > 0 && short > 0 ? (
-          // Honest, not alarming: the plan will offer the two costed options (Won't fit, milestone 9).
+          // Honest, not alarming: the two ways out, with what each costs.
           <Txt size={13} lh={19} color={p.dim}>
-            {`At ${shown} minutes a night this is ${hoursMinutes(short)} short. Raise the minutes, or drop sections you won’t be tested on. The deadline stays put.`}
+            {fitsAt(needed, nights) === undefined
+              ? `At ${shown} minutes a night this is ${hoursMinutes(short)} short, and even ${MINUTES_MAX} minutes a night wouldn’t be enough. Drop sections you won’t be tested on. The deadline stays put.`
+              : `At ${shown} minutes a night this is ${hoursMinutes(short)} short. Raise it to ${fitsAt(needed, nights)} minutes, or drop sections you won’t be tested on. The deadline stays put.`}
+          </Txt>
+        ) : null}
+        {existing?.stale && !build.isPending ? (
+          <Txt size={13} lh={19} color={p.dim}>
+            Your minutes, rest days or sections have changed since this plan was built. Rebuild it to plan with what&apos;s here now.
+          </Txt>
+        ) : null}
+        {build.isError ? (
+          <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert">
+            {errorMessage(build.error)}
           </Txt>
         ) : null}
         {update.isError ? (

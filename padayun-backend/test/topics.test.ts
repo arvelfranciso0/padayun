@@ -28,6 +28,7 @@ const FIELDS = [
   "analysingCount",
   "createdAt",
   "deadline",
+  "hasPlan",
   "id",
   "kind",
   "materialCount",

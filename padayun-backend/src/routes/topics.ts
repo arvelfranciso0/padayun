@@ -106,6 +106,8 @@ function toJson(row: TopicRow) {
     /** Files analysed, and files being analysed now: together they say whether the topic is ready to plan. */
     analysedCount: row.analysedCount,
     analysingCount: row.analysingCount,
+    /** Whether a plan has been built: the topic's nights are at GET /api/topics/:id/plan. */
+    hasPlan: row.hasPlan,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

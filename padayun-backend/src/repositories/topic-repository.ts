@@ -4,7 +4,12 @@ import type { Database } from "../db/index.js";
 import { topic } from "../db/schema/index.js";
 
 /** A topic, with how many of its files are uploaded and how far analysis has got: what Home and the topic screen say about materials. */
-export type TopicRow = typeof topic.$inferSelect & { materialCount: number; analysedCount: number; analysingCount: number };
+export type TopicRow = typeof topic.$inferSelect & {
+  materialCount: number;
+  analysedCount: number;
+  analysingCount: number;
+  hasPlan: boolean;
+};
 
 /**
  * Uploaded materials only: an upload still on its way isn't one yet. Written
@@ -21,7 +26,9 @@ const analysedCount = sql<number>`(select count(*) from "material" as m where m.
 const analysingCount = sql<number>`(select count(*) from "material" as m where m."topic_id" = "topic"."id" and m."status" in ('queued', 'reading', 'mapping'))`.mapWith(
   Number,
 );
-const withCount = { ...getColumns(topic), materialCount, analysedCount, analysingCount };
+/** Whether the scheduler has built a plan for it. */
+const hasPlan = sql<boolean>`exists (select 1 from "plan" as p where p."topic_id" = "topic"."id")`.mapWith(Boolean);
+const withCount = { ...getColumns(topic), materialCount, analysedCount, analysingCount, hasPlan };
 
 /** What a new topic needs. The owner comes from the session, never the request body. */
 export type NewTopic = Pick<typeof topic.$inferInsert, "kind" | "name" | "deadline" | "minutesPerNight" | "restWeekdays">;
@@ -47,7 +54,7 @@ export function createTopicRepository(db: Database) {
         .values({ ...values, userId })
         .returning();
       if (!row) throw new Error("insert into topic returned no row");
-      return { ...row, materialCount: 0, analysedCount: 0, analysingCount: 0 };
+      return { ...row, materialCount: 0, analysedCount: 0, analysingCount: 0, hasPlan: false };
     },
 
     /** Soonest deadline first; ties by creation, oldest first, so the order is stable. */

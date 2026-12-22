@@ -1,6 +1,6 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
 
-import { HttpError, type ErrorBody } from "../lib/http-error.js";
+import { type ErrorBody, type ErrorDetails, HttpError } from "../lib/http-error.js";
 import { logger } from "../lib/logger.js";
 
 /** Any route nothing matched. */
@@ -23,13 +23,13 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, next)
   }
 
   const requestId = typeof res.locals.requestId === "string" ? res.locals.requestId : undefined;
-  const send = (status: number, code: string, message: string) => {
-    const body: ErrorBody = { error: { code, message, ...(requestId ? { requestId } : {}) } };
+  const send = (status: number, code: string, message: string, details?: ErrorDetails) => {
+    const body: ErrorBody = { error: { code, message, ...(requestId ? { requestId } : {}), ...(details ? { details } : {}) } };
     res.status(status).json(body);
   };
 
   if (err instanceof HttpError) {
-    send(err.status, err.code, err.message);
+    send(err.status, err.code, err.message, err.details);
     return;
   }
 
