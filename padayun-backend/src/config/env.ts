@@ -74,11 +74,25 @@ const EnvSchema = z.object({
     .min(32, { message: "BETTER_AUTH_SECRET must be at least 32 characters (openssl rand -base64 32)" })
     .optional(),
   /**
-   * How emails are sent. "log" writes them, codes included, to the server log:
-   * an explicit opt-in for local development, refused in production. There is
-   * no real provider yet, so without it the server won't start.
+   * How emails are sent; without it the server won't start. "smtp" sends
+   * through SMTP_URL. "log" writes them, codes included, to the server log:
+   * an explicit opt-in for local development, refused in production.
    */
-  MAILER: z.enum(["log"]).optional(),
+  MAILER: z.enum(["log", "smtp"]).optional(),
+  /**
+   * Where MAILER=smtp sends: smtp://user:password@host:587 (upgraded with
+   * STARTTLS, which production requires) or smtps://user:password@host:465.
+   * Percent-encode special characters in the password.
+   */
+  SMTP_URL: z
+    .string()
+    .regex(/^smtps?:\/\/[^/?#\s]+\/?$/, {
+      message: "SMTP_URL must look like smtp://user:password@host:587 or smtps://user:password@host:465",
+    })
+    .refine((value) => URL.canParse(value), { message: "SMTP_URL is not a valid URL" })
+    .optional(),
+  /** The From header for MAILER=smtp, e.g. "Padayon <no-reply@padayon.app>". */
+  MAIL_FROM: z.string().regex(/@/, { message: "MAIL_FROM must contain an email address" }).optional(),
   /** The API's public URL, e.g. http://localhost:3000. Required to start the server. */
   BETTER_AUTH_URL: z.url({ message: "BETTER_AUTH_URL must be a full URL like http://localhost:3000" }).optional(),
 });

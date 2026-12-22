@@ -69,6 +69,21 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Catches every email the API sends in development, codes included: read
+  # them at http://localhost:8025. Nothing leaves this machine. 1025 is its
+  # SMTP port, published for `npm run dev` on the host (SMTP_URL in .env).
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   # Applies pending migrations (drizzle/), then exits; the API and worker wait
   # for it, so a fresh database gets its tables before the first request. It
   # runs on every `up`, and does nothing when there is nothing new. After
@@ -104,6 +119,10 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       PORT: 3000
+      # Email goes to Mailpit unless .env picks another MAILER.
+      MAILER: ${MAILER:-smtp}
+      SMTP_URL: smtp://mailpit:1025
+      MAIL_FROM: ${MAIL_FROM:-Padayon <no-reply@padayon.test>}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT: http://s3:9000
@@ -121,6 +140,8 @@ services:
         condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
+      mailpit:
+        condition: service_healthy
     command: ["npx", "nodemon", "-L", "--ext", "ts", "--exec", "npx tsx", "src/index.ts"]
 
   # Queued and scheduled jobs (src/jobs), in their own process.

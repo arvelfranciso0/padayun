@@ -61,7 +61,33 @@ describe("parseEnv", () => {
     expect(mailerFor({ MAILER: "log", NODE_ENV: "development" })).toBe(logMailer);
     expect(() => mailerFor({ NODE_ENV: "development" })).toThrow(/MAILER/);
     expect(() => mailerFor({ MAILER: "log", NODE_ENV: "production" })).toThrow(/refused in production/);
-    expect(() => parseEnv({ MAILER: "smtp" })).toThrow(/MAILER/);
+    expect(() => parseEnv({ MAILER: "sendgrid" })).toThrow(/MAILER/);
+  });
+
+  it("sends by SMTP only with both SMTP_URL and MAIL_FROM, naming what's missing", () => {
+    expect(() => mailerFor({ MAILER: "smtp", NODE_ENV: "development" })).toThrow(/SMTP_URL[\s\S]*MAIL_FROM/);
+    expect(() => mailerFor({ MAILER: "smtp", NODE_ENV: "production", SMTP_URL: "smtp://mail.example:587" })).toThrow(
+      /MAIL_FROM/,
+    );
+    const mailer = mailerFor({
+      MAILER: "smtp",
+      NODE_ENV: "production",
+      SMTP_URL: "smtps://user:p%40ss@mail.example:465",
+      MAIL_FROM: "Padayon <no-reply@padayon.app>",
+    });
+    expect(typeof mailer.send).toBe("function");
+  });
+
+  it("accepts only smtp:// or smtps:// SMTP URLs, without printing them", () => {
+    const env = parseEnv({ SMTP_URL: "smtp://user:p%40ss@mail.example:587", MAIL_FROM: "no-reply@padayon.app" });
+    expect(env.SMTP_URL).toBe("smtp://user:p%40ss@mail.example:587");
+
+    for (const bad of ["http://mail.example", "smtp://mail.example/inbox", "smtp://mail.example:587?requireTLS=false"]) {
+      expect(() => parseEnv({ SMTP_URL: bad })).toThrow(/SMTP_URL must look like/);
+    }
+    // The URL can hold a password: the error names the setting, not its value.
+    expect(() => parseEnv({ SMTP_URL: "smtp://user:hunter2@mail.example/x" })).not.toThrow(/hunter2/);
+    expect(() => parseEnv({ MAIL_FROM: "Padayon" })).toThrow(/MAIL_FROM/);
   });
 
   it("returns the auth settings when both are set", () => {
