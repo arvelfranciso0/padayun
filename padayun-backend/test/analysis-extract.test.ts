@@ -90,6 +90,25 @@ describe("prepare", () => {
     expect(tooManyElements.kind).toBe("too_long");
   });
 
+  it("reads a deck in a process of its own, so one that passes every count but still eats memory only ends that", async () => {
+    // Two million attributes on one element: 20 MB of XML, under the unpack and element limits, gigabytes once read.
+    const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    const attrs = Array.from({ length: 2_000_000 }, (_, i) => `a${i.toString(36)}=""`).join(" ");
+    const bomb = `<?xml version="1.0"?><p:sld ${ns}><p:cSld><p:spTree><p:sp ${attrs}/></p:spTree></p:cSld></p:sld>`;
+
+    const failure = await failureOf(prepare(slidesFile(["x"], { slideXml: { 0: bomb } }), PPTX));
+
+    expect(failure.kind).toBe("too_long");
+    // And this process carries on: the next deck reads as normal.
+    expect((await prepare(slidesFile(["Still here"]), PPTX)).pageCount).toBe(1);
+  }, 60_000);
+
+  it("gives up on a deck that takes too long to read", async () => {
+    const failure = await failureOf(prepare(slidesFile(["Slow"]), PPTX, { slides: { heapMb: 256, timeoutMs: 1 } }));
+
+    expect(failure.kind).toBe("too_long");
+  });
+
   it("says a zip that isn't a deck can't be opened as slides", async () => {
     const failure = await failureOf(prepare(FILES.zip, PPTX));
 

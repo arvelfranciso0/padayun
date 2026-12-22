@@ -1,9 +1,13 @@
+import { fork } from "node:child_process";
+import { extname } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import type Anthropic from "@anthropic-ai/sdk";
-import { OfficeParser } from "officeparser";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import { MAX_IMAGE_BYTES } from "../services/material-rules.js";
 import { AnalysisFailure, tooManyPagesMessage } from "./failure.js";
+import type { SlideText, SlidesReply } from "./slides-reader.js";
 
 /** The most pages Claude reads in one request (§5). */
 export const PAGE_LIMIT = 600;
@@ -32,7 +36,11 @@ export type Prepared = {
  * The block carries the prompt-cache breakpoint: the section pass and the
  * concept pass both send it, so the second reads it from the cache.
  */
-export async function prepare(bytes: Uint8Array, mimeType: string): Promise<Prepared> {
+export async function prepare(
+  bytes: Uint8Array,
+  mimeType: string,
+  { slides: slideLimits = SLIDES_READ_LIMITS } = {},
+): Promise<Prepared> {
   const cache = { cache_control: { type: "ephemeral" } } as const;
 
   if (mimeType === PDF) {
@@ -52,7 +60,7 @@ export async function prepare(bytes: Uint8Array, mimeType: string): Promise<Prep
   }
 
   if (mimeType === PPTX) {
-    const slides = (await slideTexts(bytes)).filter((slide) => slide.text.trim() !== "");
+    const slides = (await slideTexts(bytes, slideLimits)).filter((slide) => slide.text.trim() !== "");
     if (slides.length === 0) throw new AnalysisFailure("slides_empty");
     // The deck's own numbering: officeparser leaves out slides with no text,
     // so the last numbered slide is the count. A blank slide at the very end
@@ -111,63 +119,57 @@ async function countPdfPages(bytes: Uint8Array): Promise<number> {
   }
 }
 
-type Node = { text?: string; children?: Node[]; notes?: Node[]; metadata?: { slideNumber?: number } };
+/** The process that reads a deck: its .ts file under the tests, its built .js in production. */
+const SLIDES_READER = fileURLToPath(new URL(`./slides-reader${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
 
-/** A node's own text, or its children's: officeparser keeps text on the leaves. */
-function textOf(node: Node): string {
-  if (node.children?.length) return node.children.map(textOf).filter(Boolean).join("\n");
-  return node.text ?? "";
-}
+/** What one deck's read may take: far more than a real deck needs, and far less than the worker has. */
+export const SLIDES_READ_LIMITS = { heapMb: 256, timeoutMs: 30_000 };
 
 /**
- * How much a deck may unpack to. A .pptx is a zip, so 32 MB uploaded can
- * inflate to far more, and officeparser builds every XML element in
- * memory: these stop a zip bomb before it fills the worker's heap, at
- * sizes no real deck under the upload cap reaches (most of a big deck is
- * pictures, stored near their zipped size, and nothing here keeps them).
+ * Each slide's number and text, read in a process of its own (see
+ * slides-reader.ts) under a heap cap and a time limit. A deck that runs
+ * past either gets the "too long" fix; it can't take this process down.
+ * The reader gets no environment, so nothing in a deck can reach the
+ * worker's keys.
  */
-const SLIDES_LIMITS = {
-  maxUncompressedBytes: 160 * 1024 * 1024,
-  maxZipEntries: 5_000,
-  maxXmlElements: 500_000,
-  maxTableCells: 100_000,
-  maxRawContentLength: 4 * 1024 * 1024,
-  maxRepeatedContent: 1_000_000,
-};
-const LIMIT_CODES = new Set([
-  "ZIP_SIZE_LIMIT_EXCEEDED",
-  "ZIP_ENTRY_COUNT_LIMIT_EXCEEDED",
-  "XML_ELEMENT_LIMIT_EXCEEDED",
-]);
-
-/**
- * Each slide's number and text, speaker notes included, in slide order.
- * Nothing that would reach out: no OCR, no images, no assets from a CDN.
- */
-async function slideTexts(bytes: Uint8Array): Promise<{ number: number; text: string }[]> {
-  let ast: Awaited<ReturnType<typeof OfficeParser.parseOffice>>;
-  try {
-    ast = await OfficeParser.parseOffice(Buffer.from(bytes), {
-      fileType: "pptx",
-      ocr: false,
-      extractAttachments: false,
-      allowRemoteAssets: false,
-      ignoreComments: true,
-      decompressionLimits: SLIDES_LIMITS,
+function slideTexts(bytes: Uint8Array, limits = SLIDES_READ_LIMITS): Promise<SlideText[]> {
+  return new Promise((resolve, reject) => {
+    const reader = fork(SLIDES_READER, [], {
+      execArgv: [`--max-old-space-size=${limits.heapMb}`],
+      env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
+      serialization: "advanced",
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-  } catch (err) {
-    const code = (err as { officeIssue?: { code?: string } }).officeIssue?.code;
-    if (code && LIMIT_CODES.has(code)) throw new AnalysisFailure("too_long", { cause: err });
-    throw new AnalysisFailure("slides_invalid", { cause: err });
-  }
-  return (ast.content as Node[])
-    .filter((node) => (node as { type?: string }).type === "slide")
-    .map((slide, i) => {
-      const notes = (slide.notes ?? []).map(textOf).filter(Boolean).join("\n");
-      const number = slide.metadata?.slideNumber;
-      return {
-        number: Number.isInteger(number) && number! > 0 ? number! : i + 1,
-        text: notes ? `${textOf(slide)}\nSpeaker notes: ${notes}` : textOf(slide),
-      };
+    let stderr = "";
+    reader.stderr?.setEncoding("utf8");
+    reader.stderr?.on("data", (chunk: string) => {
+      if (stderr.length < 64 * 1024) stderr += chunk;
     });
+    let settled = false;
+    const settle = (done: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (reader.exitCode === null) reader.kill("SIGKILL");
+      done();
+    };
+    const timer = setTimeout(() => settle(() => reject(new AnalysisFailure("too_long"))), limits.timeoutMs);
+    reader.once("message", (reply: SlidesReply) =>
+      settle(() => (reply.ok ? resolve(reply.slides) : reject(new AnalysisFailure(reply.failure)))),
+    );
+    reader.once("error", (err) => settle(() => reject(err)));
+    reader.once("close", (code, signal) =>
+      settle(() =>
+        reject(
+          /heap out of memory/i.test(stderr)
+            ? new AnalysisFailure("too_long")
+            : // Not the deck's fault: the reader itself broke. The job retries, then gives up with its own fix.
+              new Error(`The slide reader stopped (${signal ?? `exit ${code}`}) without an answer: ${stderr.slice(0, 500)}`),
+        ),
+      ),
+    );
+    reader.send(bytes, (err) => {
+      if (err) settle(() => reject(err));
+    });
+  });
 }
