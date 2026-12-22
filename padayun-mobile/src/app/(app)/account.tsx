@@ -4,18 +4,21 @@ import { Alert, Platform, Pressable, View } from 'react-native';
 
 import { Avatar, Header, Icon, PageScreen, SettingsGroup, SettingsRow, Txt } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { FILES } from '@/data/fixtures';
+import { usePickedCount, useRemoveAllMaterials, useUploading } from '@/data/materials';
 import { summarise, useNotificationPrefs } from '@/data/notifications';
 import { clearProfileEdits, useProfile } from '@/data/profile';
+import { filesLabel, useTopics } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
+import { errorMessage } from '@/lib/api';
 import { authClient } from '@/lib/auth';
 import { attempt, authMessage } from '@/lib/auth-errors';
 import { goBack } from '@/lib/navigation';
+import { forgetOtherUsers } from '@/lib/picked-files';
 
 /**
  * Account: who is signed in, how they sign in, the plan, and where the user's
  * materials are. The profile and sign-in come from the account; the plan and
- * materials are still fixtures until their milestones.
+ * materials counts are real; the plan is still a fixture until milestone 10.
  */
 export default function Account() {
   const p = usePalette();
@@ -25,9 +28,17 @@ export default function Account() {
   const [logOutFailure, setLogOutFailure] = useState<string | null>(null);
   const notifications = useNotificationPrefs();
 
-  const onPhone = FILES.length;
-  const analysed = FILES.filter((f) => f.st === 'ready').length;
-  const sent = FILES.filter((f) => f.st !== 'failed').length;
+  // Where the student's files are, counted for real: the privacy promise
+  // printed below this group is only worth something if these are true.
+  const onDevice = usePickedCount().data ?? 0;
+  const topics = useTopics();
+  const uploaded = (topics.data ?? []).reduce((sum, t) => sum + t.materialCount, 0);
+  // Analysis arrives in milestone 6: nothing has been analysed yet.
+  const analysed = 0;
+  const removeAll = useRemoveAllMaterials();
+  // An upload still going would land after the delete: wait for it.
+  const uploading = useUploading();
+  const here = Platform.OS === 'web' ? 'this browser tab' : 'this phone';
 
   const editProfile = () => router.push('/edit-profile');
 
@@ -48,18 +59,24 @@ export default function Account() {
       return;
     }
     clearProfileEdits();
+    // Files picked but never uploaded go too: the next person on this phone mustn't find them.
+    await forgetOtherUsers(undefined);
     router.replace('/login');
   };
 
-  const confirmDelete = () =>
-    Alert.alert(
-      'Delete all your materials?',
-      `This removes all ${onPhone} files from this phone and from our servers. Your topics and plans stay, built from section titles only.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive' },
-      ],
-    );
+  const confirmDelete = () => {
+    const title = 'Delete all your materials?';
+    const body = `This removes ${filesLabel(onDevice)} from ${here} and ${filesLabel(uploaded)} from Padayon. Your topics and deadlines stay.`;
+    // React Native's Alert does nothing in a browser.
+    if (Platform.OS === 'web') {
+      if (window.confirm(`${title}\n\n${body}`)) removeAll.mutate();
+      return;
+    }
+    Alert.alert(title, body, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => removeAll.mutate() },
+    ]);
+  };
 
   return (
     <PageScreen header={<Header title="Account" onBack={() => goBack('/')} />} contentStyle={{ gap: 24 }}>
@@ -128,11 +145,29 @@ export default function Account() {
       </SettingsGroup>
 
       <SettingsGroup title="Your materials">
-        <SettingsRow icon="file" label="On this phone" value={`${onPhone} files`} />
-        <SettingsRow icon="scan" label="Sent for analysis" value={`${sent} files`} />
-        <SettingsRow icon="book" label="Analysed" value={`${analysed} file${analysed === 1 ? '' : 's'}`} />
-        <SettingsRow icon="trash" label="Delete all my materials" onPress={confirmDelete} chevron />
+        <SettingsRow icon="file" label={Platform.OS === 'web' ? 'In this browser tab' : 'On this phone'} value={filesLabel(onDevice)} />
+        <SettingsRow icon="scan" label="Uploaded" value={topics.isSuccess ? filesLabel(uploaded) : '…'} />
+        <SettingsRow icon="book" label="Analysed" value={filesLabel(analysed)} />
+        <SettingsRow
+          icon="trash"
+          label={removeAll.isPending ? 'Deleting…' : 'Delete all my materials'}
+          onPress={removeAll.isPending || uploading ? undefined : confirmDelete}
+          chevron
+        />
       </SettingsGroup>
+      {uploading ? (
+        <Txt size={13} lh={18} color={p.dim} style={{ paddingHorizontal: 22, marginTop: -12 }}>
+          A file is still uploading. Once it finishes you can delete everything.
+        </Txt>
+      ) : removeAll.isError ? (
+        <Txt size={13} lh={18} color={p.flare} style={{ paddingHorizontal: 22, marginTop: -12 }} accessibilityRole="alert">
+          {errorMessage(removeAll.error)}
+        </Txt>
+      ) : removeAll.isSuccess ? (
+        <Txt size={13} lh={18} color={p.ink} style={{ paddingHorizontal: 22, marginTop: -12 }}>
+          Deleted. Your topics and deadlines are still here.
+        </Txt>
+      ) : null}
 
       <Txt size={12.5} lh={18} color={p.dim} style={{ paddingHorizontal: 22, marginTop: -12 }}>
         Your materials stay on your device unless you ask for them to be analysed.

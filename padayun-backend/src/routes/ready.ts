@@ -2,8 +2,8 @@ import { Router } from "express";
 
 import { logger } from "../lib/logger.js";
 
-/** Each dependency the API needs before it can serve real traffic. */
-export type ReadinessChecks = { database: () => Promise<void> };
+/** Each dependency the API needs before it can serve real traffic. Storage is checked when uploads are on. */
+export type ReadinessChecks = { database: () => Promise<void>; storage?: () => Promise<void> };
 
 const TIMEOUT_MS = 2_000;
 
@@ -16,23 +16,30 @@ function withTimeout(work: Promise<void>) {
 
 /**
  * Readiness: can the API do its job right now? Unlike /health (is the process
- * up?), this pings Postgres, so a deploy can hold traffic until the database
- * answers. Reports which check failed, never why: the detail goes to the log.
+ * up?), this pings Postgres (and storage, when uploads are on), so a deploy can
+ * hold traffic until they answer. Reports which check failed, never why: the detail goes to the log.
  */
 export function readyRouter(checks: ReadinessChecks) {
   const router = Router();
 
   router.get("/ready", async (_req, res) => {
-    let database: "ok" | "down" = "ok";
-    try {
-      await withTimeout(checks.database());
-    } catch (err) {
-      database = "down";
-      logger.warn({ err }, "readiness: database check failed");
-    }
+    const present = Object.entries(checks).filter(
+      (entry): entry is [string, () => Promise<void>] => typeof entry[1] === "function",
+    );
+    const results = await Promise.all(
+      present.map(async ([name, check]) => {
+        try {
+          await withTimeout(check());
+          return [name, "ok"] as const;
+        } catch (err) {
+          logger.warn({ err }, `readiness: ${name} check failed`);
+          return [name, "down"] as const;
+        }
+      }),
+    );
 
-    const ready = database === "ok";
-    res.status(ready ? 200 : 503).json({ status: ready ? "ready" : "unavailable", checks: { database } });
+    const ready = results.every(([, state]) => state === "ok");
+    res.status(ready ? 200 : 503).json({ status: ready ? "ready" : "unavailable", checks: Object.fromEntries(results) });
   });
 
   return router;

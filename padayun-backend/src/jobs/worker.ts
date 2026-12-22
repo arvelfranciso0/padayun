@@ -2,15 +2,23 @@ import { type ConnectionOptions, type Job, Worker } from "bullmq";
 
 import type { Database } from "../db/index.js";
 import { logger } from "../lib/logger.js";
+import type { Storage } from "../lib/storage.js";
+import { createMaterialRepository } from "../repositories/material-repository.js";
 import { purgeExpired } from "./purge-expired.js";
 import { createMaintenanceQueue, MAINTENANCE, type MaintenanceJobs, SCHEDULES } from "./queues.js";
+import { sweepMaterials } from "./sweep-materials.js";
 
-type Deps = { db: Database; connection: ConnectionOptions; prefix?: string };
+/** `storage` is required in production (src/worker.ts); tests that don't sweep leave it out. */
+type Deps = { db: Database; connection: ConnectionOptions; prefix?: string; storage?: Storage };
 
 /** What each maintenance job does. The return value is kept with the finished job. */
 const maintenance: { [Name in keyof MaintenanceJobs]: (deps: Deps, data: MaintenanceJobs[Name]) => Promise<unknown> } =
   {
     "purge-expired": ({ db }) => purgeExpired(db),
+    "sweep-materials": ({ db, storage }) => {
+      if (!storage) throw new Error("sweep-materials needs file storage, and this worker has none");
+      return sweepMaterials({ materials: createMaterialRepository(db), storage });
+    },
   };
 
 /**

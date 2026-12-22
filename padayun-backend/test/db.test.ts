@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
-import { material, materialPage, section, topic, user } from "../src/db/schema/index.js";
+import { material, materialPage, section, topic, uploadGrant, user } from "../src/db/schema/index.js";
 import { captureMailer, testAuth, testDatabaseUrl as url } from "./support.js";
 
 /**
@@ -70,6 +70,7 @@ describe.skipIf(!url)("database", () => {
       "section",
       "session",
       "topic",
+      "upload_grant",
       "user",
       "verification",
     ]);
@@ -149,6 +150,25 @@ describe.skipIf(!url)("database", () => {
 
     it("needs a URL for the link source type", async () => {
       expect(await violation(newMaterial({ sourceType: "link", fileName: null }))).toBe("material_link_has_url");
+    });
+  });
+
+  describe("upload grant", () => {
+    const grant = (sizeBytes: number, expiresAt: Date) =>
+      database.db.insert(uploadGrant).values({ userId: "user_a", sizeBytes, expiresAt });
+
+    it("refuses a grant for nothing, or one that expires before it was issued", async () => {
+      expect(await violation(grant(0, new Date(Date.now() + 60_000)))).toBe("upload_grant_size_positive");
+      expect(await violation(grant(10, new Date(Date.now() - 60_000)))).toBe("upload_grant_expires_after_issue");
+    });
+
+    it("outlives the material it was for, but not the account", async () => {
+      await grant(10, new Date(Date.now() + 60_000));
+      await database.db.delete(topic);
+      expect(await database.db.select().from(uploadGrant)).toHaveLength(1);
+
+      await database.db.delete(user);
+      expect(await database.db.select().from(uploadGrant)).toEqual([]);
     });
   });
 

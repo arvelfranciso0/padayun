@@ -28,7 +28,8 @@ type ViewName = (typeof VIEWS)[number];
 const MATCH: Record<ViewName, (t: TopicView) => boolean> = {
   All: () => true,
   Planned: (t) => t.stage === 'planned',
-  'In progress': (t) => t.stage === 'analysing',
+  // Files uploaded and waiting, or being read: either way, under way.
+  'In progress': (t) => t.stage === 'analysing' || t.stage === 'uploaded',
   'Needs materials': (t) => t.stage === 'no-materials',
 };
 

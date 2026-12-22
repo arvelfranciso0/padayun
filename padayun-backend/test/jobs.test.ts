@@ -6,11 +6,24 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { CODE_LIMITS } from "../src/auth/account-limits.js";
 import { createDatabase } from "../src/db/index.js";
-import { authCodeFailure, authCodeSend, rateLimit, session, user, verification } from "../src/db/schema/index.js";
+import {
+  authCodeFailure,
+  authCodeSend,
+  material,
+  rateLimit,
+  session,
+  topic,
+  uploadGrant,
+  user,
+  verification,
+} from "../src/db/schema/index.js";
 import { purgeExpired } from "../src/jobs/purge-expired.js";
 import { MAINTENANCE, redisConnection, SCHEDULES } from "../src/jobs/queues.js";
+import { sweepMaterials } from "../src/jobs/sweep-materials.js";
 import { startWorker } from "../src/jobs/worker.js";
-import { testDatabaseUrl as url } from "./support.js";
+import { createMaterialRepository } from "../src/repositories/material-repository.js";
+import { incomingKey, materialKey } from "../src/services/material-rules.js";
+import { FILES, testDatabaseUrl as url, testS3Endpoint, testStorage } from "./support.js";
 
 /**
  * The worker's jobs. The purge runs against a real Postgres (skipped without
@@ -65,6 +78,10 @@ describe.skipIf(!url)("jobs", () => {
         { id: "old", key: "old", count: 3, lastRequest: Date.now() - (DAY + 60) * 1000 },
         { id: "live", key: "live", count: 3, lastRequest: Date.now() - (DAY - 60) * 1000 },
       ]);
+      await database.db.insert(uploadGrant).values([
+        { userId: "mika", sizeBytes: 10, issuedAt: secondsAgo(DAY + 60), expiresAt: secondsAgo(DAY - 900) },
+        { userId: "mika", sizeBytes: 20, issuedAt: secondsAgo(DAY - 60), expiresAt: secondsAgo(DAY - 1020) },
+      ]);
     }
 
     const left = async () => ({
@@ -73,6 +90,7 @@ describe.skipIf(!url)("jobs", () => {
       codes: (await database.db.select().from(verification)).map((r) => r.id),
       sessions: (await database.db.select().from(session)).map((r) => r.id),
       rateLimits: (await database.db.select().from(rateLimit)).map((r) => r.id),
+      uploadGrants: (await database.db.select().from(uploadGrant)).map((r) => r.sizeBytes),
     });
 
     it("deletes only rows that no longer mean anything, and says how many", async () => {
@@ -80,13 +98,14 @@ describe.skipIf(!url)("jobs", () => {
 
       const purged = await purgeExpired(database.db);
 
-      expect(purged).toEqual({ codeSends: 1, codeFailures: 1, codes: 1, sessions: 1, rateLimits: 1 });
+      expect(purged).toEqual({ codeSends: 1, codeFailures: 1, codes: 1, sessions: 1, rateLimits: 1, uploadGrants: 1 });
       expect(await left()).toEqual({
         codeSends: ["live"],
         codeFailures: ["live"],
         codes: ["late"],
         sessions: ["live"],
         rateLimits: ["live"],
+        uploadGrants: [20],
       });
     });
 
@@ -100,6 +119,7 @@ describe.skipIf(!url)("jobs", () => {
         codes: 0,
         sessions: 0,
         rateLimits: 0,
+        uploadGrants: 0,
       });
     });
   });
@@ -131,8 +151,9 @@ describe.skipIf(!url)("jobs", () => {
 
       const schedulers = await running.queue.getJobSchedulers();
 
-      expect(schedulers.map((s) => [s.key, s.name, s.pattern, s.tz])).toEqual(
-        SCHEDULES.map((s) => [s.id, s.name, s.repeat.pattern, s.repeat.tz]),
+      const byKey = (x: (string | undefined)[], y: (string | undefined)[]) => String(x[0]).localeCompare(String(y[0]));
+      expect(schedulers.map((s) => [s.key, s.name, s.pattern, s.tz]).toSorted(byKey)).toEqual(
+        SCHEDULES.map((s) => [s.id, s.name, s.repeat.pattern, s.repeat.tz]).toSorted(byKey),
       );
     });
 
@@ -154,6 +175,111 @@ describe.skipIf(!url)("jobs", () => {
       await expect(job.waitUntilFinished(events, 10_000)).rejects.toThrow(
         'No handler for maintenance job "no-such-job"',
       );
+    });
+  });
+  describe.skipIf(!testS3Endpoint)("sweep-materials", () => {
+    let files: Awaited<ReturnType<typeof testStorage>>;
+    let userId: string;
+    let topicId: string;
+
+    beforeAll(async () => {
+      files = await testStorage();
+    });
+
+    afterAll(async () => {
+      await files?.close(["users", "stray"]);
+    });
+
+    beforeEach(async () => {
+      await files.storage.removeAll("users");
+      await database.db.insert(user).values({ id: "sweep-user", name: "Sweep", email: "sweep@uni.edu" });
+      userId = "sweep-user";
+      const [row] = await database.db
+        .insert(topic)
+        .values({ userId, kind: "exam", name: "BIO 101", deadline: "2030-01-01" })
+        .returning();
+      topicId = row!.id;
+    });
+
+    const put = async (key: string) => {
+      const signed = await files.storage.signUpload(key, { contentType: "application/pdf", contentLength: FILES.pdf.length });
+      const { "Content-Length": _length, ...headers } = signed.headers;
+      await fetch(signed.url, { method: "PUT", headers, body: FILES.pdf });
+    };
+    const keys = async () => {
+      const found: string[] = [];
+      for await (const object of files.storage.list("users")) found.push(object.key);
+      return found.sort();
+    };
+    const sweep = () =>
+      sweepMaterials({ materials: createMaterialRepository(database.db), storage: files.storage, graceMinutes: 0 });
+
+    it("removes uploads never confirmed after a day, and their bytes", async () => {
+      const [old] = await database.db
+        .insert(material)
+        .values({ topicId, sourceType: "pdf", fileName: "old.pdf", createdAt: secondsAgo(DAY + 60) })
+        .returning();
+      const [fresh] = await database.db
+        .insert(material)
+        .values({ topicId, sourceType: "pdf", fileName: "fresh.pdf" })
+        .returning();
+      await put(incomingKey(userId, topicId, old!.id));
+      await put(materialKey(userId, topicId, old!.id));
+      await put(materialKey(userId, topicId, fresh!.id));
+
+      const result = await sweep();
+
+      expect(result.abandonedUploads).toBe(1);
+      expect((await database.db.select().from(material)).map((m) => m.id)).toEqual([fresh!.id]);
+      expect(await keys()).toEqual([materialKey(userId, topicId, fresh!.id)]);
+    });
+
+    it("removes incoming copies past the grace period, even when their file has a row", async () => {
+      const [row] = await database.db
+        .insert(material)
+        .values({ topicId, sourceType: "pdf", fileName: "kept.pdf" })
+        .returning();
+      const keptKey = materialKey(userId, topicId, row!.id);
+      await database.db.update(material).set({ storageKey: keptKey });
+      await put(keptKey);
+      // Sent to the signed URL again after the file was checked.
+      await put(incomingKey(userId, topicId, row!.id));
+
+      const result = await sweep();
+
+      expect(result).toMatchObject({ staleIncoming: 1, orphanFiles: 0 });
+      expect(await keys()).toEqual([keptKey]);
+    });
+
+    it("removes files left without a row, and keeps every file that has one", async () => {
+      const [row] = await database.db
+        .insert(material)
+        .values({ topicId, sourceType: "pdf", fileName: "kept.pdf" })
+        .returning();
+      const keptKey = materialKey(userId, topicId, row!.id);
+      await database.db.update(material).set({ storageKey: keptKey });
+      const orphan = materialKey(userId, randomUUID(), randomUUID());
+      await put(keptKey);
+      await put(orphan);
+      await put("stray/not-a-material");
+
+      const result = await sweep();
+
+      expect(result).toMatchObject({ orphanFiles: 1, abandonedUploads: 0 });
+      expect(await keys()).toEqual([keptKey]);
+      expect(await files.storage.head("stray/not-a-material")).not.toBeNull();
+    });
+
+    it("leaves a file alone while it is younger than the grace period", async () => {
+      await put(materialKey(userId, randomUUID(), randomUUID()));
+
+      const result = await sweepMaterials({
+        materials: createMaterialRepository(database.db),
+        storage: files.storage,
+      });
+
+      expect(result.orphanFiles).toBe(0);
+      expect(await keys()).toHaveLength(1);
     });
   });
 });

@@ -15,6 +15,7 @@ export const MAINTENANCE = "maintenance";
 /** The jobs each queue runs, by name, with the data each one takes. */
 export type MaintenanceJobs = {
   "purge-expired": Record<string, never>;
+  "sweep-materials": Record<string, never>;
 };
 
 /**
@@ -29,6 +30,12 @@ export const SCHEDULES = [
     name: "purge-expired",
     // 03:00 in Manila: the quietest hour for students in the app's main market.
     repeat: { pattern: "0 3 * * *", tz: "Asia/Manila" },
+  },
+  {
+    id: "sweep-materials-nightly",
+    queue: MAINTENANCE,
+    name: "sweep-materials",
+    repeat: { pattern: "30 3 * * *", tz: "Asia/Manila" },
   },
 ] as const;
 

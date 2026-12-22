@@ -2,7 +2,7 @@ import { lt, sql } from "drizzle-orm";
 
 import { CODE_LIMITS } from "../auth/account-limits.js";
 import type { Database } from "../db/index.js";
-import { authCodeFailure, authCodeSend, rateLimit, session, verification } from "../db/schema/index.js";
+import { authCodeFailure, authCodeSend, rateLimit, session, uploadGrant, verification } from "../db/schema/index.js";
 
 const DAY_SECONDS = 24 * 60 * 60;
 
@@ -17,7 +17,8 @@ const DAY_SECONDS = 24 * 60 * 60;
  *   rather than "that code isn't right", for someone who comes back late);
  * - sessions past their expiry, which Better Auth refuses anyway;
  * - per-IP rate-limit counters untouched for a day (the longest window is a
- *   minute).
+ *   minute);
+ * - upload grants issued over a day ago (the upload caps look back one day).
  */
 export async function purgeExpired(db: Database) {
   const ago = (seconds: number) => sql`now() - make_interval(secs => ${sql.raw(String(seconds))})`;
@@ -35,5 +36,6 @@ export async function purgeExpired(db: Database) {
     codes: count(await db.delete(verification).where(lt(verification.expiresAt, ago(DAY_SECONDS)))),
     sessions: count(await db.delete(session).where(lt(session.expiresAt, sql`now()`))),
     rateLimits: count(await db.delete(rateLimit).where(lt(rateLimit.lastRequest, Date.now() - DAY_SECONDS * 1000))),
+    uploadGrants: count(await db.delete(uploadGrant).where(lt(uploadGrant.issuedAt, ago(DAY_SECONDS)))),
   };
 }

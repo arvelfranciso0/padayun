@@ -14,6 +14,7 @@ import { useColorScheme } from 'react-native';
 
 import { Colors } from '@/constants/theme';
 import { authClient } from '@/lib/auth';
+import { forgetOtherUsers } from '@/lib/picked-files';
 import { queryClient } from '@/lib/query';
 
 SplashScreen.preventAutoHideAsync();
@@ -59,6 +60,10 @@ export default function RootLayout() {
   const userId = session?.user.id;
   useEffect(() => {
     queryClient.clear();
+    // Someone signed in: files another account picked on this device and
+    // never uploaded aren't theirs to see. Only on a known user, never on an
+    // empty session, which is also what an offline start looks like.
+    if (userId) void forgetOtherUsers(userId);
   }, [userId]);
 
   useEffect(() => {
