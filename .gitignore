@@ -1,0 +1,17 @@
+# Each project has its own .gitignore; this covers the repo as a whole.
+
+# dependencies
+node_modules/
+
+# environment: never commit secrets. Commit a .env.example instead.
+.env
+.env.*
+!.env.example
+
+# personal Claude Code / editor settings (shared ones stay committed)
+.claude/settings.local.json
+
+# OS and logs
+.DS_Store
+Thumbs.db
+*.log

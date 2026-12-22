@@ -1,0 +1,15 @@
+# dependencies
+node_modules/
+
+# environment: never commit secrets. Commit a .env.example instead.
+.env
+.env.*
+!.env.example
+
+# build output
+dist/
+
+# typescript
+*.tsbuildinfo
+
+example

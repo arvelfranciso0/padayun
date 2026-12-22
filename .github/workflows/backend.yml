@@ -1,0 +1,49 @@
+name: backend
+
+# Runs only when the backend (or this file) changes, so mobile-only pushes skip it.
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'padayun-backend/**'
+      - '.github/workflows/backend.yml'
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'padayun-backend/**'
+      - '.github/workflows/backend.yml'
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run still going for the older one.
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: padayun-backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: padayun-backend/package-lock.json
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      # Add once vitest lands (CLAUDE.md §4); `npm test` currently exits 1 by design.
+      # - name: Test
+      #   run: npm test
+
+      # Deploy goes here once a host is chosen, gated to pushes on main:
+      # - if: github.event_name == 'push' && github.ref == 'refs/heads/main'

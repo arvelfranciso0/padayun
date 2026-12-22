@@ -1,0 +1,194 @@
+import { router } from 'expo-router';
+import { Alert, Pressable, View } from 'react-native';
+
+import { Avatar, Header, Icon, PageScreen, SettingsGroup, SettingsRow, Txt } from '@/components/pad';
+import { Radius } from '@/constants/theme';
+import { FILES, USER } from '@/data/fixtures';
+import { summarise, useNotificationPrefs } from '@/data/notifications';
+import { useProfile } from '@/data/profile';
+import { usePalette } from '@/hooks/use-theme';
+import { goBack } from '@/lib/navigation';
+
+/**
+ * Account: who is signed in, which providers are linked, the plan, and where
+ * the user's materials are. Static for now — Better Auth owns the real values.
+ */
+export default function Account() {
+  const p = usePalette();
+  const profile = useProfile();
+  const notifications = useNotificationPrefs();
+
+  const onPhone = FILES.length;
+  const analysed = FILES.filter((f) => f.st === 'ready').length;
+  const sent = FILES.filter((f) => f.st !== 'failed').length;
+
+  const editProfile = () => router.push('/edit-profile');
+
+  // Logging out leaves the authed stack entirely, so `replace` — back must not return here.
+  const logOut = () => router.replace('/login');
+
+  const confirmDelete = () =>
+    Alert.alert(
+      'Delete all your materials?',
+      `This removes all ${onPhone} files from this phone and from our servers. Your topics and plans stay, built from section titles only.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive' },
+      ],
+    );
+
+  return (
+    <PageScreen header={<Header title="Account" onBack={() => goBack('/')} />} contentStyle={{ gap: 24 }}>
+      <View style={{ alignItems: 'center', gap: 12, paddingHorizontal: 22 }}>
+        <Pressable onPress={editProfile} accessibilityRole="button" accessibilityLabel="Edit profile">
+        <Avatar name={profile.name} photo={profile.photo} size={88} raised />
+        </Pressable>
+        <View style={{ alignItems: 'center', gap: 4 }}>
+          <Txt role="display" size={22} tracking={-0.6}>
+            {profile.name}
+          </Txt>
+          <Txt size={14} color={p.dim}>
+            {profile.email}
+          </Txt>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View
+            style={{
+              borderRadius: Radius.pill,
+              backgroundColor: p.soft,
+              paddingVertical: 7,
+              paddingHorizontal: 14,
+            }}>
+            <Txt role="bodySemi" size={12.5} color={p.ink}>
+              Plus · free trial
+            </Txt>
+          </View>
+          <Pressable
+            onPress={editProfile}
+            accessibilityRole="button"
+            style={({ pressed }) => ({
+              borderRadius: Radius.pill,
+              borderWidth: 1,
+              borderColor: p.line,
+              backgroundColor: p.card,
+              paddingVertical: 6,
+              paddingHorizontal: 14,
+              opacity: pressed ? 0.75 : 1,
+            })}>
+            <Txt role="bodySemi" size={12.5}>
+              Edit profile
+            </Txt>
+          </Pressable>
+        </View>
+      </View>
+
+      <SettingsGroup title="Connected accounts">
+        <SettingsRow
+          mark="G"
+          label="Google"
+          value={USER.email}
+          action={{ text: 'Disconnect', onPress: () => {} }}
+        />
+        <SettingsRow mark="A" label="Apple" value="Not connected" action={{ text: 'Connect', onPress: () => {}, primary: true }} />
+        <SettingsRow
+          icon="key"
+          label="Password"
+          value={`Last changed ${USER.passwordChanged}`}
+          onPress={() => router.push('/change-password')}
+          action={{ text: 'Change', onPress: () => router.push('/change-password') }}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Plan">
+        <SettingsRow
+          icon="check"
+          label="Plus · per term"
+          value="₱359 every 4 months · trial ends 3 Sep"
+          chevron
+          onPress={() => router.push('/subscribe')}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Your materials">
+        <SettingsRow icon="file" label="On this phone" value={`${onPhone} files`} />
+        <SettingsRow icon="scan" label="Sent for analysis" value={`${sent} files`} />
+        <SettingsRow icon="book" label="Analysed" value={`${analysed} file${analysed === 1 ? '' : 's'}`} />
+        <SettingsRow icon="trash" label="Delete all my materials" onPress={confirmDelete} chevron />
+      </SettingsGroup>
+
+      <Txt size={12.5} lh={18} color={p.dim} style={{ paddingHorizontal: 22, marginTop: -12 }}>
+        Your materials stay on your device unless you ask for them to be analysed.
+      </Txt>
+
+      <SettingsGroup title="Study defaults">
+        <SettingsRow icon="clock" label="Minutes a night" value="40 min" />
+        <SettingsRow icon="moon" label="Rest days" value="Sundays" />
+        <SettingsRow
+          icon="bell"
+          label="Notifications"
+          value={summarise(notifications)}
+          chevron
+          onPress={() => router.push('/notifications')}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Support">
+        <SettingsRow
+          icon="help"
+          label="Help & support"
+          value="Quick answers, or write to us"
+          chevron
+          onPress={() => router.push('/help')}
+        />
+        <SettingsRow
+          icon="info"
+          label="About Padayon"
+          value="What the app promises, and version"
+          chevron
+          onPress={() => router.push('/about')}
+        />
+      </SettingsGroup>
+
+      <Pressable
+        onPress={logOut}
+        accessibilityRole="button"
+        style={({ pressed }) => ({
+          marginHorizontal: 20,
+          borderRadius: Radius.pill,
+          borderWidth: 1,
+          borderColor: p.line,
+          backgroundColor: p.card,
+          height: 58,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 10,
+          opacity: pressed ? 0.8 : 1,
+        })}>
+        <Icon name="logout" size={20} color={p.text} />
+        <Txt role="display" size={15.5}>
+          Log out
+        </Txt>
+      </Pressable>
+
+      <Pressable
+        onPress={() => router.push('/delete-account')}
+        accessibilityRole="button"
+        hitSlop={8}
+        style={({ pressed }) => ({
+          alignSelf: 'center',
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 7,
+          paddingVertical: 6,
+          marginTop: -8,
+          opacity: pressed ? 0.7 : 1,
+        })}>
+        <Icon name="trash" size={16} color={p.dim} />
+        <Txt size={13.5} color={p.dim}>
+          Delete account
+        </Txt>
+      </Pressable>
+    </PageScreen>
+  );
+}

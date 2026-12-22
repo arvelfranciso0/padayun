@@ -1,0 +1,52 @@
+name: mobile
+
+# Runs only when the app (or this file) changes, so backend-only pushes skip it.
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'padayun-mobile/**'
+      - '.github/workflows/mobile.yml'
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'padayun-mobile/**'
+      - '.github/workflows/mobile.yml'
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run still going for the older one.
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: padayun-mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: padayun-mobile/package-lock.json
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      # Bundles every route: catches what type-checks but won't build.
+      - name: Web export
+        run: npx expo export --platform web --output-dir dist
+
+      # EAS build/update goes here, gated to pushes on main, once an EXPO_TOKEN secret exists:
+      # - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
