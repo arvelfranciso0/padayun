@@ -35,6 +35,36 @@ const EnvSchema = z.object({
     .regex(/^postgres(ql)?:\/\//, { message: "DATABASE_URL must start with postgresql://" })
     .optional(),
   /**
+   * Redis, for the job queue (src/jobs). Required to run the worker; the API
+   * doesn't need it yet.
+   */
+  REDIS_URL: z
+    .string()
+    .regex(/^rediss?:\/\//, { message: "REDIS_URL must start with redis:// (or rediss:// for TLS)" })
+    .optional(),
+  /**
+   * S3-compatible storage for uploaded materials (src/lib/storage.ts): RustFS
+   * in docker-compose, R2 or S3 in production. All optional until uploads
+   * need them; `requireStorageSettings` names whatever is missing.
+   *
+   * S3_ENDPOINT is where this server reaches storage (leave it out for AWS).
+   * S3_PUBLIC_ENDPOINT is the address in the pre-signed URLs handed to the
+   * app, when that differs: in compose the server uses http://s3:9000, which a
+   * phone can't reach. A signed URL only works for the host it was signed for.
+   */
+  S3_ENDPOINT: z.url({ message: "S3_ENDPOINT must be a full URL like http://localhost:9000" }).optional(),
+  S3_PUBLIC_ENDPOINT: z.url({ message: "S3_PUBLIC_ENDPOINT must be a full URL like http://localhost:9000" }).optional(),
+  /** "auto" for R2; RustFS and MinIO accept any, conventionally us-east-1. */
+  S3_REGION: z.string().min(1).default("us-east-1"),
+  S3_BUCKET: z.string().min(3).optional(),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  /** Bucket in the path (http://host/bucket/key) rather than the hostname. RustFS and MinIO need it. */
+  S3_FORCE_PATH_STYLE: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  /**
    * Signs and encrypts sessions and codes. At least 32 characters; generate one
    * with `openssl rand -base64 32`. Changing it signs everyone out. Required to
    * start the server; unit tests pass their own.
@@ -71,6 +101,43 @@ export function requireDatabaseUrl(config: Pick<Env, "DATABASE_URL">): string {
     throw new Error("Invalid environment:\n  DATABASE_URL: required to start the server (see .env.example)");
   }
   return config.DATABASE_URL;
+}
+
+/** The storage settings, or a startup error naming every missing one. */
+export function requireStorageSettings(
+  config: Pick<
+    Env,
+    | "S3_ENDPOINT"
+    | "S3_PUBLIC_ENDPOINT"
+    | "S3_REGION"
+    | "S3_BUCKET"
+    | "S3_ACCESS_KEY_ID"
+    | "S3_SECRET_ACCESS_KEY"
+    | "S3_FORCE_PATH_STYLE"
+  >,
+) {
+  const missing = (["S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"] as const).filter((key) => !config[key]);
+  if (missing.length > 0) {
+    const lines = missing.map((key) => `  ${key}: required for file storage (see .env.example)`);
+    throw new Error(`Invalid environment:\n${lines.join("\n")}`);
+  }
+  return {
+    endpoint: config.S3_ENDPOINT,
+    publicEndpoint: config.S3_PUBLIC_ENDPOINT ?? config.S3_ENDPOINT,
+    region: config.S3_REGION,
+    bucket: config.S3_BUCKET!,
+    accessKeyId: config.S3_ACCESS_KEY_ID!,
+    secretAccessKey: config.S3_SECRET_ACCESS_KEY!,
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
+  };
+}
+
+/** The Redis URL, or a startup error naming the missing setting. */
+export function requireRedisUrl(config: Pick<Env, "REDIS_URL">): string {
+  if (!config.REDIS_URL) {
+    throw new Error("Invalid environment:\n  REDIS_URL: required to start the worker (see .env.example)");
+  }
+  return config.REDIS_URL;
 }
 
 export function parseEnv(source: Record<string, string | undefined>): Env {

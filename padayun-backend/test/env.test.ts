@@ -13,7 +13,15 @@ describe("parseEnv", () => {
       LOG_LEVEL: "info",
       CORS_ORIGINS: [],
       TRUST_PROXY: 0,
+      S3_REGION: "us-east-1",
+      S3_FORCE_PATH_STYLE: false,
     });
+  });
+
+  it("reads S3_FORCE_PATH_STYLE as a boolean and refuses anything but true or false", () => {
+    expect(parseEnv({ S3_FORCE_PATH_STYLE: "true" }).S3_FORCE_PATH_STYLE).toBe(true);
+    expect(parseEnv({ S3_FORCE_PATH_STYLE: "false" }).S3_FORCE_PATH_STYLE).toBe(false);
+    expect(() => parseEnv({ S3_FORCE_PATH_STYLE: "yes" })).toThrow();
   });
 
   it("splits and trims the CORS allowlist", () => {

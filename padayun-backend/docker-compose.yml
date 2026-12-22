@@ -29,24 +29,101 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+  # S3-compatible storage for uploaded materials: RustFS here, R2 or S3 in
+  # production. Its root login is S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY from
+  # .env. 9000 is the S3 API; 9001 is RustFS's web console, for looking around.
+  s3:
+    image: rustfs/rustfs:1.0.7
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "true"
+    restart: unless-stopped
+    volumes:
+      - s3_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Creates the bucket once, then exits. Private by default: files are only
+  # ever reached through pre-signed URLs.
+  s3-init:
+    image: amazon/aws-cli:2.43.5
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - aws --endpoint-url http://s3:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null
+        || aws --endpoint-url http://s3:9000 s3api create-bucket --bucket "$$S3_BUCKET"
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+
+  # The API and the worker run the same image and read the same .env (copy
+  # .env.example). Inside compose, Postgres, Redis and storage are reached by
+  # service name, so those URLs are set here and override .env's localhost
+  # ones. Pre-signed URLs go to the app, so they keep a host it can reach:
+  # S3_PUBLIC_ENDPOINT (localhost, or this machine's LAN address for a phone).
+  # The API always listens on 3000 in its container; PORT in .env is for
+  # `npm run dev` on the host. After changing package.json, recreate with
+  # `docker compose up --build -V` so node_modules isn't the old volume.
   api:
     build: .
     ports:
       - "3000:3000"
+    env_file: .env
     environment:
-        PORT: ${PORT}
-        DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-        REDIS_URL:  redis://redis:6379
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://s3:9000
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      S3_FORCE_PATH_STYLE: "true"
     volumes:
       - .:/app
       - /app/node_modules
-    depends_on:            
-        postgres:
-          condition: service_healthy
-        redis:
-          condition: service_healthy
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
     command: ["npx", "nodemon", "-L", "--ext", "ts", "--exec", "npx tsx", "src/index.ts"]
+
+  # Queued and scheduled jobs (src/jobs), in their own process.
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://s3:9000
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      S3_FORCE_PATH_STYLE: "true"
+    volumes:
+      - .:/app
+      - /app/node_modules
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+    command: ["npx", "nodemon", "-L", "--ext", "ts", "--exec", "npx tsx", "src/worker.ts"]
 
 volumes:
   postgres_data:
   redis_data:
+  s3_data:
