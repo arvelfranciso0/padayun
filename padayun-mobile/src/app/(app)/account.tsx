@@ -5,8 +5,9 @@ import { Avatar, Header, Icon, PageScreen, SettingsGroup, SettingsRow, Txt } fro
 import { Radius } from '@/constants/theme';
 import { FILES, USER } from '@/data/fixtures';
 import { summarise, useNotificationPrefs } from '@/data/notifications';
-import { useProfile } from '@/data/profile';
+import { clearProfileEdits, useProfile } from '@/data/profile';
 import { usePalette } from '@/hooks/use-theme';
+import { authClient } from '@/lib/auth';
 import { goBack } from '@/lib/navigation';
 
 /**
@@ -24,8 +25,18 @@ export default function Account() {
 
   const editProfile = () => router.push('/edit-profile');
 
-  // Logging out leaves the authed stack entirely, so `replace` — back must not return here.
-  const logOut = () => router.replace('/login');
+  // Ends the session on the server. On iOS and Android the Expo client clears
+  // the copy in SecureStore before the request goes out, so offline the phone
+  // is still logged out. Then `replace`: back must not return here.
+  const logOut = async () => {
+    try {
+      await authClient.signOut();
+    } catch {
+      // Unreachable server: the Expo client has already cleared the stored session.
+    }
+    clearProfileEdits();
+    router.replace('/login');
+  };
 
   const confirmDelete = () =>
     Alert.alert(

@@ -23,5 +23,10 @@ export function createStore<T extends object>(initial: T) {
       value = { ...value, ...patch };
       listeners.forEach((listener) => listener());
     },
+    /** Replace the whole value, e.g. to clear it. */
+    set: (next: T) => {
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
   };
 }

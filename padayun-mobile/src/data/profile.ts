@@ -1,4 +1,5 @@
-import { USER } from './fixtures';
+import { authClient } from '@/lib/auth';
+
 import { createStore } from './store';
 
 export type Profile = {
@@ -11,21 +12,39 @@ export type Profile = {
 };
 
 /**
- * The signed-in profile, in memory for this session so an edit shows up on
- * Account and Home at once. Static stand-in: it resets on reload. With the
- * backend this becomes a TanStack Query read of Better Auth's session user,
- * and `updateProfile` becomes `updateUser` (name, image) / `changeEmail` (email).
- * The photo would then be uploaded on save; until then it never leaves the phone.
+ * Edits made on Edit profile and the change-email screen, laid over the
+ * signed-in user for this session only. Those screens aren't wired to the
+ * backend yet (`updateUser` / `changeEmail` come with the account flows), so
+ * an edit shows at once on Account and Home but isn't saved. The photo never
+ * leaves the phone.
  */
-const store = createStore<Profile>({
-  name: USER.name,
-  preferredName: USER.preferredName,
-  email: USER.email,
-  photo: null,
-});
+const edits = createStore<Partial<Profile>>({});
 
-export const useProfile = store.use;
-export const updateProfile = store.update;
+/** The signed-in profile: Better Auth's session user, plus this session's unsaved edits. */
+export function useProfile(): Profile {
+  const { data } = authClient.useSession();
+  const local = edits.use();
+  const user = data?.user;
+  const name = user?.name ?? '';
+
+  return {
+    name,
+    preferredName: user?.preferredName || firstName(name),
+    email: user?.email ?? '',
+    photo: null,
+    ...local,
+  };
+}
+
+export const updateProfile = edits.update;
+
+/** On logout: the next person to sign in on this phone must not see these. */
+export const clearProfileEdits = () => edits.set({});
+
+/** Home's fallback greeting when no preferred name was given. */
+function firstName(name: string) {
+  return name.trim().split(/\s+/)[0] ?? '';
+}
 
 /** The avatar letter. */
 export function initialOf(name: string) {
