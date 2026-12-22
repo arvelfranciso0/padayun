@@ -29,9 +29,22 @@ const EnvSchema = z.object({
    * wrong makes every request look like it came from the proxy's IP.
    */
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  /** Postgres connection string. Required to run the server; unit tests don't connect. */
+  DATABASE_URL: z
+    .string()
+    .regex(/^postgres(ql)?:\/\//, { message: "DATABASE_URL must start with postgresql://" })
+    .optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
+
+/** The database URL, or a startup error naming the missing setting. */
+export function requireDatabaseUrl(config: Pick<Env, "DATABASE_URL">): string {
+  if (!config.DATABASE_URL) {
+    throw new Error("Invalid environment:\n  DATABASE_URL: required to start the server (see .env.example)");
+  }
+  return config.DATABASE_URL;
+}
 
 export function parseEnv(source: Record<string, string | undefined>): Env {
   const result = EnvSchema.safeParse(source);

@@ -1,4 +1,5 @@
-import { pgTable, pgEnum, uuid, text, integer, date, timestamp } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { check, date, index, integer, pgEnum, smallint, snakeCase, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 export const topicKind = pgEnum("topic_kind", [
   "exam",
@@ -9,12 +10,43 @@ export const topicKind = pgEnum("topic_kind", [
   "personal",
 ]);
 
-export const topic = pgTable("topic", {
-  id: uuid("id").primaryKey().defaultRandom(),      
-  name: text("name").notNull(),
-  kind: topicKind("kind").notNull(),              
-  deadline: date("deadline").notNull(),           
-  minutesPerNight: integer("minutes_per_night").notNull(),
-  restDays: integer("rest_days").notNull().default(1), 
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-});
+/** Minutes a night: 5-minute steps, 10 to 120 (CLAUDE.md §2 scheduling rules). */
+export const MINUTES_PER_NIGHT = { min: 10, max: 120, step: 5, default: 40 } as const;
+
+/**
+ * A deadline the user is working toward. Every row belongs to one user, and
+ * every query must filter by `userId`: this column is the IDOR guard (§6).
+ */
+export const topic = snakeCase.table(
+  "topic",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    /**
+     * Better Auth's user id (text, not uuid). The foreign key to its `user`
+     * table is added with auth in the next feature, when that table exists.
+     */
+    userId: text().notNull(),
+    name: text().notNull(),
+    kind: topicKind().notNull(),
+    /** A calendar date, never a moment: the deadline doesn't shift with time zones. */
+    deadline: date({ mode: "string" }).notNull(),
+    minutesPerNight: integer().notNull().default(MINUTES_PER_NIGHT.default),
+    /** Weekdays off, 0 = Sunday. Sundays by default; the plan routes around them. */
+    restWeekdays: smallint().array().notNull().default(sql`'{0}'::smallint[]`),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp({ withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    // "Soonest deadline first" for one user is the main read.
+    index().on(t.userId, t.deadline),
+    check("topic_name_not_blank", sql`length(trim(${t.name})) between 1 and 120`),
+    check(
+      "topic_minutes_per_night",
+      sql`${t.minutesPerNight} between ${sql.raw(String(MINUTES_PER_NIGHT.min))} and ${sql.raw(String(MINUTES_PER_NIGHT.max))} and ${t.minutesPerNight} % ${sql.raw(String(MINUTES_PER_NIGHT.step))} = 0`,
+    ),
+    check("topic_rest_weekdays", sql`${t.restWeekdays} <@ '{0,1,2,3,4,5,6}'::smallint[]`),
+  ],
+);

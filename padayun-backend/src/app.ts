@@ -6,6 +6,7 @@ import { env, type Env } from "./config/env.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
 import healthRouter from "./routes/health.js";
+import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 
 /**
  * Builds the Express app without listening, so tests can drive it with
@@ -18,7 +19,14 @@ import healthRouter from "./routes/health.js";
  * 3. JSON body parsing, then routes.
  * 4. 404, then the error handler, always last.
  */
-export function createApp(config: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY"> = env) {
+export function createApp({
+  config = env,
+  checks,
+}: {
+  config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
+  /** Dependency pings for GET /ready. Tests pass fakes. */
+  checks: ReadinessChecks;
+}) {
   const app = express();
 
   app.set("trust proxy", config.TRUST_PROXY);
@@ -38,6 +46,7 @@ export function createApp(config: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY"> = en
   app.use(express.json({ limit: "1mb" }));
 
   app.use(healthRouter);
+  app.use(readyRouter(checks));
 
   app.use(notFound);
   app.use(errorHandler);
