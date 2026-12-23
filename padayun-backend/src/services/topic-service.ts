@@ -1,4 +1,5 @@
 import { addDays, addYears, utcDate } from "../lib/calendar-date.js";
+import { FREE_LIMITS, QUOTA_EXCEEDED } from "../billing/limits.js";
 import { HttpError } from "../lib/http-error.js";
 import { logger } from "../lib/logger.js";
 import type { Storage } from "../lib/storage.js";
@@ -38,9 +39,12 @@ const notFound = () => new HttpError(404, "not_found", "We couldn’t find that 
 export function createTopicService({
   topics,
   storage,
+  hasPlus = async () => false,
   now = () => new Date(),
 }: {
   topics: TopicRepository;
+  /** Whether the user has Plus, which lifts the free topic limit (§7, layer 2). Tests that don't care leave it out. */
+  hasPlus?: (userId: string) => Promise<boolean>;
   /** Where the topic's files are, so deleting it removes them (§6). */
   storage?: Storage;
   /** The server clock. Tests pass a fixed one. */
@@ -60,7 +64,17 @@ export function createTopicService({
   return {
     async create(userId: string, values: NewTopic): Promise<TopicRow> {
       checkDeadline(values.deadline);
-      return topics.insert(userId, values);
+      const limit = (await hasPlus(userId)) ? null : FREE_LIMITS.topics;
+      return topics.insert(userId, values, ({ topics: held }) => {
+        if (limit !== null && held >= limit) {
+          throw new HttpError(
+            402,
+            QUOTA_EXCEEDED,
+            "Free covers one topic at a time. Delete the one you’ve finished with, or go Plus for every deadline.",
+            { limit, used: held },
+          );
+        }
+      });
     },
 
     list(userId: string): Promise<TopicRow[]> {

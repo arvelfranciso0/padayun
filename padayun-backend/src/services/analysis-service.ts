@@ -1,4 +1,5 @@
 import { AnalysisFailure } from "../analysis/failure.js";
+import { FREE_LIMITS, freePagesMessage, QUOTA_EXCEEDED } from "../billing/limits.js";
 import { type AnalysisQueue, analysisJobId } from "../jobs/queues.js";
 import { HttpError } from "../lib/http-error.js";
 import { logger } from "../lib/logger.js";
@@ -25,12 +26,15 @@ export function createAnalysisService({
   topics,
   queue,
   budgets,
+  hasPlus = async () => false,
   now = () => new Date(),
 }: {
   analysis: AnalysisRepository;
   topics: TopicRepository;
   queue: AnalysisQueue;
   budgets: { perUserUsd: number };
+  /** Whether the student has Plus, which lifts the free page allowance (§7, layer 2). */
+  hasPlus?: (userId: string) => Promise<boolean>;
   now?: () => Date;
 }) {
   async function ownedTopic(userId: string, topicId: string) {
@@ -50,6 +54,14 @@ export function createAnalysisService({
       const ids = [...new Set(materialIds)].filter((id) => UUID.test(id));
       if (ids.length === 0) return [];
 
+      // Pages are only counted once the worker reads a file, where the allowance is
+      // checked exactly. Here: refuse at once when there's no room left at all.
+      if (!(await hasPlus(userId))) {
+        const used = await analysis.pagesHeld(userId);
+        if (used >= FREE_LIMITS.pages) {
+          throw new HttpError(402, QUOTA_EXCEEDED, freePagesMessage(0, used), { limit: FREE_LIMITS.pages, used });
+        }
+      }
       if ((await analysis.spentToday(userId)) >= budgets.perUserUsd * 1_000_000) {
         throw new HttpError(429, "analysis_budget", "You’ve used today’s analysis allowance. Try again tomorrow.");
       }

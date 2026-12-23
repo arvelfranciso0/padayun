@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, View } from 'react-native';
 
 import {
   Header,
@@ -27,7 +27,7 @@ import { LEVEL_LABEL, useWeakAreas } from '@/data/adapt';
 import { hoursMinutes } from '@/data/analysis';
 import { COVERS, artForSection } from '@/data/images';
 import { type ApiPlan, partLabel, type PlanNight, planNights, SESSION_LABEL, sessionTitle, usePlan } from '@/data/plans';
-import { filesLabel, type TopicView, useTopic, viewTopic } from '@/data/topics';
+import { filesLabel, type TopicView, useDeleteTopic, useTopic, viewTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { ApiError, errorMessage } from '@/lib/api';
 import { type CalendarDate, shortDay, today, weekday } from '@/lib/calendar-date';
@@ -99,7 +99,53 @@ function TopicScreen({ topic, deadline }: { topic: TopicView; deadline: Calendar
       footer={footer}>
       <TopicIntro topic={topic} />
       {hasPlan ? <PlannedBody topic={topic} deadline={deadline} /> : <StageNote topic={topic} />}
+      <DeleteTopic topic={topic} />
     </HeroScreen>
+  );
+}
+
+/**
+ * Deleting the topic, last and quiet. It takes the plan, the files on
+ * Padayon and their copies on this device (§6, §8d), and on Free it frees
+ * the one topic for the next deadline.
+ */
+function DeleteTopic({ topic }: { topic: TopicView }) {
+  const p = usePalette();
+  const remove = useDeleteTopic();
+
+  const confirm = () => {
+    const title = `Delete ${topic.title}?`;
+    const body =
+      `This deletes its plan and ratings, its files on Padayon and any copies ${Platform.OS === 'web' ? 'in this browser tab' : 'on this phone'}. It can’t be undone.`;
+    const go = () => remove.mutate(topic.id, { onSuccess: () => router.replace('/topics') });
+    // React Native's Alert does nothing in a browser.
+    if (Platform.OS === 'web') {
+      if (window.confirm(`${title}\n\n${body}`)) go();
+      return;
+    }
+    Alert.alert(title, body, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: go },
+    ]);
+  };
+
+  return (
+    <View style={{ alignItems: 'center', gap: 6, paddingHorizontal: 22, paddingBottom: 8 }}>
+      <Pressable
+        onPress={remove.isPending ? undefined : confirm}
+        accessibilityRole="button"
+        hitSlop={6}
+        style={({ pressed }) => ({ padding: 6, opacity: pressed ? 0.7 : 1 })}>
+        <Txt role="bodySemi" size={13.5} color={p.dim} style={{ textDecorationLine: 'underline' }}>
+          {remove.isPending ? 'Deleting…' : 'Delete this topic'}
+        </Txt>
+      </Pressable>
+      {remove.isError ? (
+        <Txt size={13} lh={18} color={p.flare} style={{ textAlign: 'center' }}>
+          {errorMessage(remove.error)}
+        </Txt>
+      ) : null}
+    </View>
   );
 }
 

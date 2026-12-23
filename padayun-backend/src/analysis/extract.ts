@@ -13,6 +13,12 @@ import type { SlideText, SlidesReply } from "./slides-reader.js";
 export const PAGE_LIMIT = 600;
 /** Slide text past this is more than one pass should hold; such a deck is split by the student. */
 const SLIDES_TEXT_LIMIT = 400_000;
+/**
+ * About how much text a dense printed page holds. A deck counts against
+ * Free's pages as its slides, or as this many characters a page if its text
+ * would fill more: one slide can carry a whole handout's worth.
+ */
+export const CHARS_PER_PAGE = 3_000;
 
 const PDF = "application/pdf";
 const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -22,6 +28,8 @@ type ImageType = (typeof IMAGES)[number];
 /** A material ready for Claude: what it reads, and how many pages (or slides) it has. */
 export type Prepared = {
   pageCount: number;
+  /** What it counts as against Free's 20 pages (§7): its pages, or for a deck, at least its text in pages. */
+  billablePages: number;
   /** "page" for a PDF or photo, "slide" for a deck: how the prompt names a position. */
   unit: "page" | "slide";
   content: Anthropic.Beta.BetaContentBlockParam;
@@ -50,6 +58,7 @@ export async function prepare(
     }
     return {
       pageCount,
+      billablePages: pageCount,
       unit: "page",
       content: {
         type: "document",
@@ -71,8 +80,10 @@ export async function prepare(
     }
     const text = slides.map((slide) => `[Slide ${slide.number}]\n${slide.text.trim()}`).join("\n\n");
     if (text.length > SLIDES_TEXT_LIMIT) throw new AnalysisFailure("too_long");
+    const textPages = Math.ceil(slides.reduce((n, slide) => n + slide.text.trim().length, 0) / CHARS_PER_PAGE);
     return {
       pageCount,
+      billablePages: Math.max(pageCount, textPages),
       unit: "slide",
       content: { type: "document", source: { type: "text", media_type: "text/plain", data: text }, ...cache },
     };
@@ -83,6 +94,7 @@ export async function prepare(
     if (bytes.length > MAX_IMAGE_BYTES) throw new AnalysisFailure("image_too_big");
     return {
       pageCount: 1,
+      billablePages: 1,
       unit: "page",
       content: {
         type: "image",

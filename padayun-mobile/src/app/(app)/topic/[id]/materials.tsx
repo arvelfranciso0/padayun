@@ -33,6 +33,7 @@ import {
   useUploadPicked,
   useUploadProgress,
 } from '@/data/materials';
+import { isQuotaError, refreshSubscription, useSubscription } from '@/data/subscription';
 import { filesLabel, topicKeys, useTopic } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { ApiError, errorMessage } from '@/lib/api';
@@ -100,11 +101,18 @@ export default function Materials() {
   const wasWorking = useRef(false);
   useEffect(() => {
     const now = working.length > 0;
-    if (wasWorking.current && !now) void queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) });
+    if (wasWorking.current && !now) {
+      void queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) });
+      // The pages read now count against the free allowance.
+      void refreshSubscription(queryClient, userId);
+    }
     wasWorking.current = now;
   }, [working.length, queryClient, userId]);
 
   const seeFound = () => router.push({ pathname: '/topic/[id]/analysis', params: { id } });
+  const pages = useSubscription().data?.limits.pages;
+  // Free's pages already used: said before the tap, not after it (§7).
+  const pagesFull = !!pages && pages.max !== null && pages.used >= pages.max;
 
   const footer =
     toAnalyse.length > 0 ? (
@@ -112,11 +120,24 @@ export default function Materials() {
         <Txt size={12.5} lh={18} color={p.dim} style={{ textAlign: 'center' }}>
           {ANALYSIS_CONSENT}
         </Txt>
+        {pages && pages.max !== null ? (
+          // The free allowance, before it is met (§7): pages are only known once a file is read.
+          <Txt role="mono" size={10.5} tracking={0.6} color={p.dim} style={{ textAlign: 'center' }}>
+            {`ON FREE · ${pages.used} OF ${pages.max} PAGES USED`}
+          </Txt>
+        ) : null}
         <PrimaryButton
-          label={analyse.isPending ? 'Sending for analysis' : `Analyse ${filesLabel(toAnalyse.length)}`}
-          disabled={analyse.isPending}
+          label={
+            pagesFull
+              ? 'Free’s pages are used'
+              : analyse.isPending
+                ? 'Sending for analysis'
+                : `Analyse ${filesLabel(toAnalyse.length)}`
+          }
+          disabled={pagesFull || analyse.isPending}
           onPress={() => analyse.mutate(toAnalyse.map((m) => m.id))}
         />
+        {pagesFull ? <SeePlus /> : null}
       </View>
     ) : working.length > 0 ? (
       <PrimaryButton label={`Analysing ${filesLabel(working.length)}`} disabled />
@@ -190,6 +211,7 @@ export default function Materials() {
 
       {pick.isError ? <Notice text={problemText(pick.error)} onDismiss={() => pick.reset()} /> : null}
       {analyse.isError ? <Notice text={errorMessage(analyse.error)} onDismiss={() => analyse.reset()} /> : null}
+      {isQuotaError(analyse.error) && !pagesFull ? <SeePlus /> : null}
       {refused.length > 0 ? (
         <Notice
           text={refused.map((r) => `${r.name}: ${r.problem}`).join('\n')}
@@ -472,11 +494,28 @@ function UploadedRow({ topicId, material }: { topicId: string; material: ApiMate
           {errorMessage(retry.error)}
         </Txt>
       ) : null}
+      {(failed && material.failCode === 'free_pages') || isQuotaError(retry.error) ? <SeePlus inline /> : null}
       {remove.isError ? (
         <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert">
           {errorMessage(remove.error)}
         </Txt>
       ) : null}
     </Card>
+  );
+}
+
+/** The way to Plus, beside a refusal that Free's page allowance caused. */
+function SeePlus({ inline = false }: { inline?: boolean }) {
+  const p = usePalette();
+  return (
+    <Pressable
+      onPress={() => router.push({ pathname: '/subscribe', params: { reason: 'pages' } })}
+      accessibilityRole="button"
+      hitSlop={6}
+      style={{ alignSelf: inline ? 'flex-start' : 'center', paddingVertical: 4, paddingHorizontal: inline ? 0 : 22 }}>
+      <Txt role="bodySemi" size={13.5} color={p.ink}>
+        See Plus, for unlimited pages
+      </Txt>
+    </Pressable>
   );
 }

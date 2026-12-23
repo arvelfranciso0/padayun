@@ -17,6 +17,7 @@ import {
 
 import { refreshPlans } from './plan-keys';
 import { topicKeys } from './topics';
+import { refreshSubscription } from './subscription';
 
 /**
  * Materials: the files a student uploads to a topic (CLAUDE.md §8d).
@@ -57,6 +58,8 @@ export type ApiMaterial = {
   analysisRequestedAt: string | null;
   status: 'queued' | 'reading' | 'mapping' | 'ready' | 'failed' | null;
   failMessage: string | null;
+  /** Which failure it was. `free_pages`: past Free's 20 pages, so the row offers Plus. */
+  failCode: string | null;
   createdAt: string;
 };
 
@@ -211,6 +214,8 @@ export function useRemoveMaterial(topicId: string) {
         queryClient.invalidateQueries({ queryKey: keys.list(userId, topicId) }),
         queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) }),
         refreshPlans(queryClient, userId),
+        // Its pages go back to the free allowance.
+        refreshSubscription(queryClient, userId),
       ]);
     },
     onError: async (err) => {
@@ -262,6 +267,7 @@ export function useRemoveAllMaterials() {
         queryClient.invalidateQueries({ queryKey: pickedKeys.all(userId) }),
         queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) }),
         refreshPlans(queryClient, userId),
+        refreshSubscription(queryClient, userId),
       ]),
   });
 }

@@ -54,6 +54,8 @@ export function materialJson(row: MaterialRow) {
     analysisRequestedAt: row.analysisRequestedAt,
     status: row.status,
     failMessage: row.failMessage,
+    // Which failure it was: the app offers Plus for `free_pages`.
+    failCode: row.failCode,
     createdAt: row.createdAt,
   };
 }

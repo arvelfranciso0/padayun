@@ -44,6 +44,7 @@ const IN_A_MONTH = addDays(utcDate(NOW), 30);
 const FIELDS = [
   "analysisRequestedAt",
   "createdAt",
+  "failCode",
   "failMessage",
   "fileName",
   "id",

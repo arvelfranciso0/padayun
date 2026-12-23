@@ -7,6 +7,7 @@ import { Radius } from '@/constants/theme';
 import { usePickedCount, useRemoveAllMaterials, useUploading } from '@/data/materials';
 import { summarise, useNotificationPrefs } from '@/data/notifications';
 import { clearProfileEdits, useProfile } from '@/data/profile';
+import { type ApiSubscription, plusDay, useSubscription } from '@/data/subscription';
 import { filesLabel, useTopics } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/api';
@@ -37,6 +38,7 @@ export default function Account() {
   // Analysis arrives in milestone 6: nothing has been analysed yet.
   const analysed = 0;
   const removeAll = useRemoveAllMaterials();
+  const plan = planLabels(useSubscription().data);
   // An upload still going would land after the delete: wait for it.
   const uploading = useUploading();
   const here = Platform.OS === 'web' ? 'this browser tab' : 'this phone';
@@ -104,7 +106,7 @@ export default function Account() {
               paddingHorizontal: 14,
             }}>
             <Txt role="bodySemi" size={12.5} color={p.ink}>
-              Plus · free trial
+              {plan.chip}
             </Txt>
           </View>
           <Pressable
@@ -138,13 +140,7 @@ export default function Account() {
       </SettingsGroup>
 
       <SettingsGroup title="Plan">
-        <SettingsRow
-          icon="check"
-          label="Plus · per term"
-          value="₱359 every 4 months · trial ends 3 Sep"
-          chevron
-          onPress={() => router.push('/subscribe')}
-        />
+        <SettingsRow icon="check" label={plan.label} value={plan.value} chevron onPress={() => router.push('/subscribe')} />
       </SettingsGroup>
 
       <SettingsGroup title="Your materials">
@@ -289,4 +285,33 @@ function usePasswordChanged() {
   useFocusEffect(refresh);
 
   return changed;
+}
+
+/** The plan as Account names it, from padayun-backend: never from the store SDK's own cache (§6). */
+function planLabels(sub: ApiSubscription | undefined): { chip: string; label: string; value: string | undefined } {
+  if (!sub) return { chip: '…', label: 'Plan', value: undefined };
+  if (sub.plan === 'free') {
+    const { topics, pages } = sub.limits;
+    return {
+      chip: 'Free',
+      label: 'Free',
+      value: `${topics.used} of ${topics.max} topic${topics.max === 1 ? '' : 's'} · ${pages.used} of ${pages.max} pages`,
+    };
+  }
+  const plus = sub.plus!;
+  const when = plus.expiresAt ? plusDay(plus.expiresAt) : null;
+  const trial = plus.periodType === 'trial';
+  return {
+    chip: trial ? 'Plus · free trial' : 'Plus',
+    label: 'Plus',
+    value: plus.billingIssue
+      ? 'Payment needs attention'
+      : !when
+        ? 'No end date'
+        : trial
+          ? `Trial ends ${when}`
+          : plus.willRenew
+            ? `Renews ${when}`
+            : `Ends ${when}`,
+  };
 }

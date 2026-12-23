@@ -1,7 +1,15 @@
 import { createApp } from "./app.js";
+import { createRevenueCat } from "./billing/revenuecat.js";
 import { noBreachCheck, pwnedPasswords } from "./auth/breached.js";
 import { createAuth } from "./auth/index.js";
-import { env, requireAuthSettings, requireDatabaseUrl, requireRedisUrl, requireStorageSettings } from "./config/env.js";
+import {
+  env,
+  requireAuthSettings,
+  requireDatabaseUrl,
+  requireRedisUrl,
+  requireRevenueCatSettings,
+  requireStorageSettings,
+} from "./config/env.js";
 import { createDatabase } from "./db/index.js";
 import { createAnalysisQueue, redisConnection } from "./jobs/queues.js";
 import { logger } from "./lib/logger.js";
@@ -24,12 +32,30 @@ const auth = createAuth({
 });
 // The API only adds analysis jobs; the worker runs them and holds the Claude key (§6).
 const analysisQueue = createAnalysisQueue(redisConnection(requireRedisUrl(env)));
+// Plus comes only from RevenueCat (§8e). Without its secret key everyone is on Free.
+const revenueCatSettings = requireRevenueCatSettings(env);
+const revenueCat =
+  revenueCatSettings === undefined
+    ? undefined
+    : createRevenueCat({
+        secretKey: revenueCatSettings.secretKey,
+        entitlementId: revenueCatSettings.entitlementId,
+        allowSandbox: revenueCatSettings.allowSandbox,
+        allowTestStore: revenueCatSettings.allowTestStore,
+      });
+if (!revenueCat) logger.warn("REVENUECAT_SECRET_KEY is not set: everyone is on Free and nothing can be bought");
+else if (!revenueCatSettings?.webhookAuth) {
+  logger.warn("REVENUECAT_WEBHOOK_AUTH is not set: no webhook, so Plus only updates when the app asks after a purchase");
+}
+
 const app = createApp({
   checks: { database: database.ping, storage: storage.ping },
   auth,
   db: database.db,
   storage,
   analysisQueue,
+  ...(revenueCat && { revenueCat }),
+  ...(revenueCatSettings?.webhookAuth && { revenueCatWebhookAuth: revenueCatSettings.webhookAuth }),
 });
 
 const server = app.listen(env.PORT, (error) => {

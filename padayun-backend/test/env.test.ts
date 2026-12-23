@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseEnv, requireAuthSettings, requireDatabaseUrl } from "../src/config/env.js";
+import { parseEnv, requireAuthSettings, requireDatabaseUrl, requireRevenueCatSettings } from "../src/config/env.js";
 import { logMailer, mailerFor, mustEncrypt } from "../src/lib/mailer.js";
 
 describe("parseEnv", () => {
@@ -16,6 +16,9 @@ describe("parseEnv", () => {
       S3_REGION: "us-east-1",
       S3_FORCE_PATH_STYLE: false,
       PWNED_PASSWORDS_CHECK: "on",
+      REVENUECAT_ENTITLEMENT: "plus",
+      REVENUECAT_ALLOW_SANDBOX: false,
+      REVENUECAT_ALLOW_TEST_STORE: false,
       ANALYSIS_MODEL: "claude-opus-5-5",
       ANALYSIS_EFFORT: "medium",
       ANALYSIS_USER_DAILY_BUDGET_USD: 2,
@@ -126,5 +129,50 @@ describe("parseEnv", () => {
     const env = parseEnv({ BETTER_AUTH_SECRET: "s".repeat(32), BETTER_AUTH_URL: "http://localhost:3000" });
 
     expect(requireAuthSettings(env)).toEqual({ secret: "s".repeat(32), baseURL: "http://localhost:3000" });
+  });
+});
+
+describe("requireRevenueCatSettings", () => {
+  const KEY = "sk_live_example";
+  const HOOK = "w".repeat(32);
+
+  it("is off without a secret key, wherever it runs", () => {
+    expect(requireRevenueCatSettings(parseEnv({}))).toBeUndefined();
+    expect(requireRevenueCatSettings(parseEnv({ NODE_ENV: "production", REVENUECAT_ALLOW_TEST_STORE: "true" }))).toBeUndefined();
+  });
+
+  it("counts neither sandbox nor Test Store purchases unless told to", () => {
+    expect(requireRevenueCatSettings(parseEnv({ REVENUECAT_SECRET_KEY: KEY }))).toMatchObject({
+      allowSandbox: false,
+      allowTestStore: false,
+    });
+    expect(
+      requireRevenueCatSettings(
+        parseEnv({ REVENUECAT_SECRET_KEY: KEY, REVENUECAT_ALLOW_SANDBOX: "true", REVENUECAT_ALLOW_TEST_STORE: "true" }),
+      ),
+    ).toMatchObject({ allowSandbox: true, allowTestStore: true });
+    expect(() => parseEnv({ REVENUECAT_ALLOW_SANDBOX: "yes" })).toThrow(/REVENUECAT_ALLOW_SANDBOX/);
+  });
+
+  it("refuses Test Store purchases in production, where anyone could make one", () => {
+    const env = parseEnv({
+      NODE_ENV: "production",
+      REVENUECAT_SECRET_KEY: KEY,
+      REVENUECAT_WEBHOOK_AUTH: HOOK,
+      REVENUECAT_ALLOW_TEST_STORE: "true",
+    });
+
+    expect(() => requireRevenueCatSettings(env)).toThrow(/REVENUECAT_ALLOW_TEST_STORE: refused in production/);
+  });
+
+  it("needs the webhook in production, so refunds and revoked purchases arrive", () => {
+    expect(() => requireRevenueCatSettings(parseEnv({ NODE_ENV: "production", REVENUECAT_SECRET_KEY: KEY }))).toThrow(
+      /REVENUECAT_WEBHOOK_AUTH: required in production/,
+    );
+    expect(
+      requireRevenueCatSettings(
+        parseEnv({ NODE_ENV: "production", REVENUECAT_SECRET_KEY: KEY, REVENUECAT_WEBHOOK_AUTH: HOOK, REVENUECAT_ALLOW_SANDBOX: "true" }),
+      ),
+    ).toMatchObject({ secretKey: KEY, webhookAuth: HOOK, allowSandbox: true, allowTestStore: false });
   });
 });

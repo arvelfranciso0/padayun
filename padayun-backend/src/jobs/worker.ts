@@ -7,6 +7,7 @@ import type { Database } from "../db/index.js";
 import { logger } from "../lib/logger.js";
 import type { Storage } from "../lib/storage.js";
 import { type AnalysisRepository, createAnalysisRepository } from "../repositories/analysis-repository.js";
+import { createEntitlementRepository } from "../repositories/entitlement-repository.js";
 import { createMaterialRepository } from "../repositories/material-repository.js";
 import { analyseMaterial, BudgetPause } from "./analyse-material.js";
 import { purgeExpired } from "./purge-expired.js";
@@ -113,7 +114,14 @@ export async function startWorker(deps: Deps) {
 function startAnalysisWorker(deps: Deps, settings: NonNullable<Deps["analysis"]>) {
   const { db, connection, prefix, storage } = deps;
   if (!storage) throw new Error("analysis needs file storage, and this worker has none");
-  const analyseDeps = { analysis: createAnalysisRepository(db), storage, ...settings };
+  const entitlements = createEntitlementRepository(db);
+  const analyseDeps = {
+    analysis: createAnalysisRepository(db),
+    storage,
+    // Plus as the API last stored it from RevenueCat: the worker never asks RevenueCat itself.
+    hasPlus: (userId: string) => entitlements.hasPlus(userId, new Date()),
+    ...settings,
+  };
 
   const worker = new Worker<AnalysisJobs["analyse-material"]>(
     ANALYSIS,

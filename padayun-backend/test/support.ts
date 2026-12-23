@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import zlib from "node:zlib";
 
 import { CreateBucketCommand, DeleteBucketCommand, S3Client } from "@aws-sdk/client-s3";
+import { eq } from "drizzle-orm";
 import request from "supertest";
 
 import type { createApp } from "../src/app.js";
@@ -9,6 +10,7 @@ import { type BreachCheck, noBreachCheck } from "../src/auth/breached.js";
 import { APP_ORIGIN, createAuth } from "../src/auth/index.js";
 import type { Database } from "../src/db/index.js";
 import { createDatabase } from "../src/db/index.js";
+import { entitlement, user } from "../src/db/schema/index.js";
 import type { Email, Mailer } from "../src/lib/mailer.js";
 import { createStorage, type SignedRequest, type Storage } from "../src/lib/storage.js";
 
@@ -204,6 +206,31 @@ export async function signedIn(
   if (verified.status !== 200) throw new Error(`verifying ${email} answered ${verified.status}`);
 
   return agent;
+}
+
+/**
+ * Gives an account Plus, as if RevenueCat had reported it: for suites that
+ * need more than the free plan's one topic or 20 pages. A null `expiresAt`
+ * never ends; a past one is a Plus that has ended.
+ */
+export async function givePlus(db: Database, email: string, { expiresAt = null }: { expiresAt?: Date | null } = {}) {
+  const [found] = await db.select({ id: user.id }).from(user).where(eq(user.email, email));
+  if (!found) throw new Error(`no account for ${email}`);
+  const state = {
+    productId: "padayon_plus_term",
+    periodType: "normal",
+    store: "test_store",
+    sandbox: true,
+    expiresAt,
+    willRenew: true,
+    billingIssue: false,
+    managementUrl: null,
+    syncedAt: new Date(),
+  };
+  await db
+    .insert(entitlement)
+    .values({ userId: found.id, ...state })
+    .onConflictDoUpdate({ target: entitlement.userId, set: state });
 }
 
 /**

@@ -1,4 +1,4 @@
-import { and, asc, eq, getColumns, sql } from "drizzle-orm";
+import { and, asc, count, eq, getColumns, sql } from "drizzle-orm";
 
 import type { Database } from "../db/index.js";
 import { topic } from "../db/schema/index.js";
@@ -48,13 +48,27 @@ export function createTopicRepository(db: Database) {
   const owned = (userId: string, id: string) => and(eq(topic.id, id), eq(topic.userId, userId));
 
   return {
-    async insert(userId: string, values: NewTopic): Promise<TopicRow> {
-      const [row] = await db
-        .insert(topic)
-        .values({ ...values, userId })
-        .returning();
-      if (!row) throw new Error("insert into topic returned no row");
-      return { ...row, materialCount: 0, analysedCount: 0, analysingCount: 0, hasPlan: false };
+    /**
+     * Adds a topic. `allow` sees how many the user has and throws to refuse;
+     * it runs under a lock per user, so two topics created at once can't
+     * both fit in the room for one.
+     */
+    async insert(
+      userId: string,
+      values: NewTopic,
+      allow: (counts: { topics: number }) => void | Promise<void> = () => {},
+    ): Promise<TopicRow> {
+      return db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`topics:${userId}`}, 0))`);
+        const [held] = await tx.select({ n: count() }).from(topic).where(eq(topic.userId, userId));
+        await allow({ topics: held?.n ?? 0 });
+        const [row] = await tx
+          .insert(topic)
+          .values({ ...values, userId })
+          .returning();
+        if (!row) throw new Error("insert into topic returned no row");
+        return { ...row, materialCount: 0, analysedCount: 0, analysingCount: 0, hasPlan: false };
+      });
     },
 
     /** Soonest deadline first; ties by creation, oldest first, so the order is stable. */

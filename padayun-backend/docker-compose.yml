@@ -174,6 +174,9 @@ services:
       S3_ENDPOINT: http://s3:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
       S3_FORCE_PATH_STYLE: "true"
+      # RevenueCat is the API's alone: the worker reads Plus from the database.
+      REVENUECAT_SECRET_KEY: ""
+      REVENUECAT_WEBHOOK_AUTH: ""
     volumes:
       - .:/app
       - /app/node_modules

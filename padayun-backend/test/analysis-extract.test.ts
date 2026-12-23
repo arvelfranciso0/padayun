@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PAGE_LIMIT, prepare } from "../src/analysis/extract.js";
+import { CHARS_PER_PAGE, PAGE_LIMIT, prepare } from "../src/analysis/extract.js";
 import { AnalysisFailure } from "../src/analysis/failure.js";
 import { MAX_IMAGE_BYTES } from "../src/services/material-rules.js";
 import { FILES, pdfWithPages, slidesFile } from "./support.js";
@@ -62,11 +62,18 @@ describe("prepare", () => {
   it("sends slides as text, one block per slide, numbered as the deck numbers them", async () => {
     const file = await prepare(slidesFile(["Neurons carry one signal", "The reflex arc skips the brain"]), PPTX);
 
-    expect(file).toMatchObject({ pageCount: 2, unit: "slide" });
+    expect(file).toMatchObject({ pageCount: 2, billablePages: 2, unit: "slide" });
     expect(file.content).toMatchObject({ type: "document", source: { type: "text", media_type: "text/plain" } });
     const text = (file.content as { source: { data: string } }).source.data;
     expect(text).toMatch(/\[Slide 1\]\nNeurons carry one signal/);
     expect(text).toMatch(/\[Slide 2\]\nThe reflex arc skips the brain/);
+  });
+
+  it("counts a deck against Free's pages by its text when that fills more pages than it has slides", async () => {
+    const dense = await prepare(slidesFile(["x".repeat(CHARS_PER_PAGE * 5 + 1)]), PPTX);
+
+    // One slide, but six pages' worth of text: cited as slide 1, charged as six pages.
+    expect(dense).toMatchObject({ pageCount: 1, billablePages: 6, unit: "slide" });
   });
 
   it("keeps the deck's numbering past a slide with no text, and says a deck with none needs exporting as a PDF", async () => {

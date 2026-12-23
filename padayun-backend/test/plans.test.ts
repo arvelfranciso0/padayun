@@ -9,7 +9,7 @@ import { concept, material, plan, section, sessionBlock, topic } from "../src/db
 import { addDays, utcDate } from "../src/lib/calendar-date.js";
 import { REVIEW_MULTIPLIER } from "../src/scheduler/schedule.js";
 import { CALENDAR_MAX_DAYS } from "../src/services/plan-service.js";
-import { captureMailer, signedIn, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
+import { captureMailer, givePlus, signedIn, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
 
 /**
  * Plans, end to end on our side: the build, read and calendar routes
@@ -40,6 +40,8 @@ describe.skipIf(!url)("plans", () => {
     });
     a = await signedIn(app, mail, "mika@uni.edu", "Mika Larsen");
     b = await signedIn(app, mail, "jo@uni.edu", "Jo Reyes");
+    // More than Free's one topic: the limits themselves are billing.test.ts's.
+    for (const email of ["mika@uni.edu", "jo@uni.edu"]) await givePlus(database.db, email);
   });
 
   afterAll(async () => {

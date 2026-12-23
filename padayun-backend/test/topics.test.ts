@@ -6,7 +6,7 @@ import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
 import { material, materialPage, section, topic, user } from "../src/db/schema/index.js";
 import { addDays, addYears, utcDate } from "../src/lib/calendar-date.js";
-import { captureMailer, signedIn, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
+import { captureMailer, givePlus, signedIn, testAuth, testDatabaseUrl as url, WEB_ORIGIN } from "./support.js";
 
 /**
  * Topic CRUD, the backend of the 3-step create wizard, end to end against a
@@ -62,6 +62,8 @@ describe.skipIf(!url)("topics", () => {
     });
     a = await signedIn(app, mail, MIKA, "Mika Larsen");
     b = await signedIn(app, mail, JO, "Jo Reyes");
+    // More than Free's one topic: the limits themselves are billing.test.ts's.
+    for (const email of [MIKA, JO]) await givePlus(database.db, email);
   });
 
   afterAll(async () => {

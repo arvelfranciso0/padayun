@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { authClient } from '@/lib/auth';
 import { addYears, type CalendarDate, daysBetween, shortDay, today, weekdayPlural } from '@/lib/calendar-date';
+import { forgetTopicFiles } from '@/lib/picked-files';
 
 import { type CoverKey, KIND_COVER } from './images';
 import { refreshPlans } from './plan-keys';
+import { refreshSubscription } from './subscription';
 
 /** The API's topic kinds, in the wizard's order. */
 export const TOPIC_KINDS = ['exam', 'discussion', 'presentation', 'assignment', 'certification', 'personal'] as const;
@@ -103,7 +105,43 @@ export function useCreateTopic() {
       (await api<{ topic: ApiTopic }>('/api/topics', { method: 'POST', body: topic })).topic,
     onSuccess: async (topic) => {
       queryClient.setQueryData(keys.one(userId, topic.id), topic);
-      await queryClient.invalidateQueries({ queryKey: keys.list(userId), exact: true });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.list(userId), exact: true }),
+        // One more topic held against the free limit.
+        refreshSubscription(queryClient, userId),
+      ]);
+    },
+  });
+}
+
+/**
+ * Deletes a topic and everything under it: its plan, its files on Padayon
+ * (the server purges storage, §6) and every copy still on this device
+ * (§8d). Already gone counts as done.
+ */
+export function useDeleteTopic() {
+  const userId = useUserId();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      try {
+        await api(`/api/topics/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+      }
+      await forgetTopicFiles(userId!, id);
+      return id;
+    },
+    onSuccess: async (id) => {
+      queryClient.removeQueries({ queryKey: keys.one(userId, id) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.list(userId), exact: true }),
+        queryClient.invalidateQueries({ queryKey: ['materials', userId ?? 'signed-out'] }),
+        queryClient.invalidateQueries({ queryKey: ['picked', userId ?? 'signed-out'] }),
+        refreshPlans(queryClient, userId),
+        // Its room goes back to the free limit.
+        refreshSubscription(queryClient, userId),
+      ]);
     },
   });
 }

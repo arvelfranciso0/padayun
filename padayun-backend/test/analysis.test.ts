@@ -10,7 +10,7 @@ import type { Analyser, ConceptDraft, SectionDraft } from "../src/analysis/analy
 import { AnalysisFailure } from "../src/analysis/failure.js";
 import { createApp } from "../src/app.js";
 import { createDatabase } from "../src/db/index.js";
-import { analysisRun, concept, material, section, topic, user } from "../src/db/schema/index.js";
+import { analysisRun, concept, entitlement, material, section, topic, user } from "../src/db/schema/index.js";
 import { analyseMaterial, type AnalyseDeps, BudgetPause } from "../src/jobs/analyse-material.js";
 import { ANALYSIS, type AnalysisJobs, type AnalysisQueue, createAnalysisQueue, MAINTENANCE, redisConnection } from "../src/jobs/queues.js";
 import { giveUpOn, startWorker } from "../src/jobs/worker.js";
@@ -20,6 +20,7 @@ import { MAX_IN_PROGRESS } from "../src/services/analysis-service.js";
 import { materialKey } from "../src/services/material-rules.js";
 import {
   captureMailer,
+  givePlus,
   pdfWithPages,
   putObject,
   signedIn,
@@ -119,6 +120,8 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
     });
     a = await signedIn(app, mail, "mika@uni.edu", "Mika Larsen");
     b = await signedIn(app, mail, "jo@uni.edu", "Jo Reyes");
+    // More than Free's one topic: the limits themselves are billing.test.ts's.
+    for (const email of ["mika@uni.edu", "jo@uni.edu"]) await givePlus(database.db, email);
     const [row] = await database.db.select({ id: user.id }).from(user).where(eq(user.email, "mika@uni.edu"));
     aId = row!.id;
   });
@@ -353,6 +356,8 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
         storage: files.storage,
         analyser,
         budgets: { perUserUsd: USER_BUDGET_USD, globalUsd: GLOBAL_BUDGET_USD },
+        // Plus, so the free page allowance stays out of these; billing.test.ts covers it.
+        hasPlus: async () => true,
       };
     });
 
@@ -591,6 +596,101 @@ describe.skipIf(!url || !testS3Endpoint)("analysis", () => {
       await expect(run(data)).rejects.toThrow(TypeError);
       expect(await run(data, true)).toBe("failed");
       expect((await rowOf(file.id))?.failMessage).toMatch(/Tap Try again/);
+    });
+
+    describe("on Free: 20 pages of material", () => {
+      beforeEach(async () => {
+        deps.hasPlus = async () => false;
+        await database.db.delete(entitlement).where(eq(entitlement.userId, aId));
+      });
+      afterEach(() => givePlus(database.db, "mika@uni.edu"));
+
+      /** A file of `pages` pages, analysed to the end. */
+      async function analysed(pages: number) {
+        const file = await uploadedFile({ bytes: pdfWithPages(pages) });
+        expect(await run(await requested(file))).toBe("ready");
+        return file;
+      }
+
+      it("reads files up to 20 pages, then refuses the next before Claude is paid to read it", async () => {
+        await analysed(12);
+        // Both asked for while there was still room: pages are only known once the worker reads a file.
+        const second = await uploadedFile({ bytes: pdfWithPages(8) });
+        const third = await uploadedFile({ bytes: pdfWithPages(1) });
+        expect((await ask([second.id, third.id])).status).toBe(202);
+        const [forSecond, forThird] = queue.added.slice(-2).map((job) => job.data);
+        expect(await run(forSecond!)).toBe("ready");
+        analyser.sections.mockClear();
+
+        expect(await run(forThird!)).toBe("failed");
+
+        expect(analyser.sections).not.toHaveBeenCalled();
+        expect(await rowOf(third.id)).toMatchObject({
+          status: "failed",
+          failCode: "free_pages",
+          pageCount: null,
+          failMessage:
+            "Free covers 20 pages of material, and your files already use them. Remove a file you’ve finished with, or go Plus for unlimited pages.",
+        });
+      });
+
+      it("says how much room is left when a file is bigger than that", async () => {
+        await analysed(15);
+        const big = await uploadedFile({ bytes: pdfWithPages(9) });
+
+        expect(await run(await requested(big))).toBe("failed");
+        expect((await rowOf(big.id))?.failMessage).toBe(
+          "This file has 9 pages, and Free has room for 5 more (it covers 20). Upload just the pages you need, remove a file, or go Plus for unlimited pages.",
+        );
+      });
+
+      it("lets only one of two files analysed at once take the last of the room", async () => {
+        await analysed(10);
+        const one = await uploadedFile({ bytes: pdfWithPages(8) });
+        const two = await uploadedFile({ bytes: pdfWithPages(8) });
+        const res = await ask([one.id, two.id]);
+        expect(res.status).toBe(202);
+        const jobs = queue.added.slice(-2).map((job) => job.data);
+
+        const outcomes = await Promise.all(jobs.map((job) => run(job)));
+
+        expect(outcomes.sort()).toEqual(["failed", "ready"]);
+        const rows = await Promise.all([rowOf(one.id), rowOf(two.id)]);
+        expect(rows.map((r) => r?.failCode).sort()).toEqual(["free_pages", null]);
+      });
+
+      it("gives a file's pages back when it is deleted, or when its analysis fails", async () => {
+        const first = await analysed(20);
+        await database.db.delete(material).where(eq(material.id, first.id));
+        const refused = await uploadedFile({ bytes: pdfWithPages(20) });
+        analyser.sections.mockResolvedValueOnce({ outcome: "unreadable", sections: [], usage: USAGE });
+        expect(await run(await requested(refused))).toBe("failed");
+        expect((await rowOf(refused.id))?.failCode).toBe("unreadable");
+
+        await analysed(20);
+      });
+
+      it("refuses at once to start analysis when the 20 pages are already used", async () => {
+        await analysed(20);
+        const next = await uploadedFile();
+        const queued = queue.added.length;
+
+        const res = await ask([next.id]);
+
+        expect(res.status).toBe(402);
+        expect(res.body.error).toMatchObject({ code: "quota_exceeded", details: { limit: 20, used: 20 } });
+        expect(res.body.error.message).toMatch(/go Plus for unlimited pages/);
+        expect(queue.added).toHaveLength(queued);
+        expect((await rowOf(next.id))?.status).toBeNull();
+      });
+
+      it("has no page limit on Plus", async () => {
+        deps.hasPlus = async () => true;
+        await givePlus(database.db, "mika@uni.edu");
+        await analysed(20);
+
+        await analysed(30);
+      });
     });
   });
 
