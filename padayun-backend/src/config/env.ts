@@ -124,6 +124,30 @@ const EnvSchema = z.object({
    */
   ANALYSIS_USER_DAILY_BUDGET_USD: z.coerce.number().positive().default(2),
   ANALYSIS_DAILY_BUDGET_USD: z.coerce.number().positive().default(25),
+  /**
+   * RevenueCat (CLAUDE.md §8e), API only. The secret key (sk_…) reads a
+   * customer's Plus from RevenueCat's REST API; it never goes in the app.
+   * Without it everyone is on Free and the app offers no purchase.
+   */
+  REVENUECAT_SECRET_KEY: z
+    .string()
+    .optional()
+    .transform((key) => key?.trim() || undefined),
+  /**
+   * The Authorization header value set on the webhook in the RevenueCat
+   * dashboard, which every webhook must carry. Long and random, like
+   * `openssl rand -base64 32`. Without it (or the secret key) the webhook
+   * isn't mounted, and Plus only updates when the app asks after a purchase.
+   */
+  REVENUECAT_WEBHOOK_AUTH: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || undefined)
+    .refine((value) => value === undefined || value.length >= 32, {
+      message: "REVENUECAT_WEBHOOK_AUTH must be at least 32 characters (openssl rand -base64 32)",
+    }),
+  /** The RevenueCat entitlement that is Plus, as named in its dashboard. */
+  REVENUECAT_ENTITLEMENT: z.string().min(1).default("plus"),
   /** The API's public URL, e.g. http://localhost:3000. Required to start the server. */
   BETTER_AUTH_URL: z.url({ message: "BETTER_AUTH_URL must be a full URL like http://localhost:3000" }).optional(),
 });

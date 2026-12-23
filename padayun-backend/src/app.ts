@@ -4,6 +4,7 @@ import express from "express";
 import helmet from "helmet";
 
 import type { Auth } from "./auth/index.js";
+import type { RevenueCat } from "./billing/revenuecat.js";
 import { env, type Env } from "./config/env.js";
 import type { Database } from "./db/index.js";
 import type { AnalysisQueue } from "./jobs/queues.js";
@@ -14,10 +15,12 @@ import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
 import { adaptRouter } from "./routes/adapt.js";
 import { analysisRouter } from "./routes/analysis.js";
+import { billingRouter } from "./routes/billing.js";
 import healthRouter from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { createAdaptRepository } from "./repositories/adapt-repository.js";
 import { createAnalysisRepository } from "./repositories/analysis-repository.js";
+import { createEntitlementRepository } from "./repositories/entitlement-repository.js";
 import { createMaterialRepository } from "./repositories/material-repository.js";
 import { createPlanRepository } from "./repositories/plan-repository.js";
 import { createTopicRepository } from "./repositories/topic-repository.js";
@@ -27,6 +30,7 @@ import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 import { topicsRouter } from "./routes/topics.js";
 import { createAdaptService } from "./services/adapt-service.js";
 import { createAnalysisService } from "./services/analysis-service.js";
+import { createBillingService } from "./services/billing-service.js";
 import { createMaterialService } from "./services/material-service.js";
 import { createPlanService } from "./services/plan-service.js";
 import { createTopicService } from "./services/topic-service.js";
@@ -54,6 +58,8 @@ export function createApp({
   storage,
   analysisQueue,
   analysisBudgetUsd = env.ANALYSIS_USER_DAILY_BUDGET_USD,
+  revenueCat,
+  revenueCatWebhookAuth,
   now,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
@@ -78,6 +84,10 @@ export function createApp({
   analysisQueue?: AnalysisQueue;
   /** One student's daily analysis spend cap, in dollars (§7). Tests set a small one. */
   analysisBudgetUsd?: number;
+  /** RevenueCat's REST API, to read a student's Plus. Without it everyone is on Free (§8e). */
+  revenueCat?: RevenueCat;
+  /** The Authorization value RevenueCat's webhook carries. Without it, or `revenueCat`, there's no webhook. */
+  revenueCatWebhookAuth?: string;
   /** The clock the services read "today" from. Tests pass a fixed one. */
   now?: () => Date;
 }) {
@@ -107,7 +117,14 @@ export function createApp({
   if (db) {
     // routes -> services -> repositories (CLAUDE.md §4).
     const topicRepository = createTopicRepository(db);
-    const topics = createTopicService({ topics: topicRepository, ...(storage && { storage }), ...(now && { now }) });
+    const billing = createBillingService({
+      entitlements: createEntitlementRepository(db),
+      ...(revenueCat && { revenueCat }),
+      ...(now && { now }),
+    });
+    const { hasPlus } = billing;
+    app.use(billingRouter({ auth, billing, ...(revenueCat && revenueCatWebhookAuth && { webhookAuth: revenueCatWebhookAuth }) }));
+    const topics = createTopicService({ topics: topicRepository, hasPlus, ...(storage && { storage }), ...(now && { now }) });
     app.use(topicsRouter({ auth, topics }));
     const plans = createPlanService({
       topics: topicRepository,
@@ -131,6 +148,7 @@ export function createApp({
           topics: topicRepository,
           queue: analysisQueue,
           budgets: { perUserUsd: analysisBudgetUsd },
+          hasPlus,
           ...(now && { now }),
         });
         app.use(analysisRouter({ auth, analysis }));

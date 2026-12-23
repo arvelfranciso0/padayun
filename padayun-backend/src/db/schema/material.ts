@@ -36,6 +36,11 @@ export const material = snakeCase.table(
     status: materialStatus(),
     /** The human, actionable fix shown when analysis fails (§2). */
     failMessage: text(),
+    /**
+     * Which failure it was (src/analysis/failure.ts), for the app to act on:
+     * `free_pages` offers Plus. The message is what the student reads.
+     */
+    failCode: text(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp({ withTimezone: true })
       .notNull()
@@ -52,6 +57,7 @@ export const material = snakeCase.table(
       "material_failed_has_message",
       sql`${t.status} is distinct from 'failed' or coalesce(length(trim(${t.failMessage})), 0) > 0`,
     ),
+    check("material_fail_code_only_failed", sql`${t.failCode} is null or ${t.status} = 'failed'`),
     check("material_link_has_url", sql`${t.sourceType} <> 'link' or ${t.sourceUrl} is not null`),
     check("material_size_positive", sql`${t.sizeBytes} is null or ${t.sizeBytes} > 0`),
     check("material_page_count_positive", sql`${t.pageCount} is null or ${t.pageCount} > 0`),

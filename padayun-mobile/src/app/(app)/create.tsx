@@ -6,6 +6,7 @@ import { Pressable, TextInput, View } from 'react-native';
 
 import {
   Card,
+  EmptyState,
   Header,
   Icon,
   InkPanel,
@@ -18,6 +19,7 @@ import {
 } from '@/components/pad';
 import { Elevation, Radius, Type } from '@/constants/theme';
 import { COVERS, KIND_COVER } from '@/data/images';
+import { atLimit, isQuotaError, useSubscription } from '@/data/subscription';
 import {
   isUsableName,
   KIND_LABEL,
@@ -34,8 +36,32 @@ import { goBack } from '@/lib/navigation';
 
 const TITLES = ['What is this for?', 'What is it called?', 'When is it, and how long a night?'];
 
-/** The 3-step wizard is one route: the step is local state, not a destination. */
+/**
+ * The 3-step wizard is one route: the step is local state, not a destination.
+ * On Free with its one topic already in use, the student is told before the
+ * wizard starts, not after three steps (CLAUDE.md §7: never a surprise).
+ */
 export default function Create() {
+  const sub = useSubscription();
+  if (atLimit(sub.data, 'topics')) return <TopicLimit />;
+  return <Wizard />;
+}
+
+function TopicLimit() {
+  return (
+    <PageScreen header={<Header title="New topic" onBack={() => goBack('/')} />}>
+      <EmptyState
+        kicker="On the free plan"
+        head="Free covers one topic at a time."
+        body="You have one already. Delete it once its deadline is done, or go Plus to plan every deadline at once."
+        cta="See Plus"
+        onPress={() => router.push({ pathname: '/subscribe', params: { reason: 'topics' } })}
+      />
+    </PageScreen>
+  );
+}
+
+function Wizard() {
   const p = usePalette();
   const [step, setStep] = useState(1);
   const [kind, setKind] = useState<TopicKind>('exam');
@@ -56,6 +82,10 @@ export default function Create() {
       {
         // Replace, so back from materials doesn't land in a wizard for a topic that now exists.
         onSuccess: (topic) => router.replace({ pathname: '/topic/[id]/materials', params: { id: topic.id } }),
+        // Another device took the free topic meanwhile: the paywall says what that means.
+        onError: (err) => {
+          if (isQuotaError(err)) router.push({ pathname: '/subscribe', params: { reason: 'topics' } });
+        },
       },
     );
   };

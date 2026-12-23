@@ -1,7 +1,7 @@
-import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql, sum } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, ne, or, sql, sum } from "drizzle-orm";
 
 import type { ConceptDraft, SectionDraft } from "../analysis/analyser.js";
-import type { Database } from "../db/index.js";
+import type { Database, Queryable } from "../db/index.js";
 import { analysisRun, concept, material, section, topic, user } from "../db/schema/index.js";
 
 export type MaterialStatus = NonNullable<typeof material.$inferSelect.status>;
@@ -18,6 +18,27 @@ export type AnalysisTarget = {
 };
 
 export type SectionRow = typeof section.$inferSelect & { conceptCount: number; fileName: string | null };
+
+/**
+ * The pages a student's material holds against the free allowance: files
+ * analysis has read (`mapping`) or finished (`ready`), on every topic. A
+ * failed file gave them nothing, so it holds none, and deleting a file
+ * frees its pages. `except` leaves out the file being claimed.
+ */
+export async function pagesHeld(q: Queryable, userId: string, except?: string): Promise<number> {
+  const [row] = await q
+    .select({ pages: sql<number>`coalesce(sum(${material.pageCount}), 0)`.mapWith(Number) })
+    .from(material)
+    .innerJoin(topic, eq(topic.id, material.topicId))
+    .where(
+      and(
+        eq(topic.userId, userId),
+        inArray(material.status, ["mapping", "ready"]),
+        except === undefined ? undefined : ne(material.id, except),
+      ),
+    );
+  return row?.pages ?? 0;
+}
 
 /**
  * The analysis pipeline's queries. Like materials, sections and concepts
@@ -77,7 +98,7 @@ export function createAnalysisRepository(db: Database) {
         if ((asked?.n ?? 0) > room) return { room: Math.max(room, 0) };
         const queued = await tx
           .update(material)
-          .set({ analysisRequestedAt: at, status: "queued", failMessage: null, updatedAt: sql`now()` })
+          .set({ analysisRequestedAt: at, status: "queued", failMessage: null, failCode: null, updatedAt: sql`now()` })
           .where(eligible)
           .returning();
         return { queued };
@@ -100,21 +121,52 @@ export function createAnalysisRepository(db: Database) {
       return row;
     },
 
-    /** Moves an analysis on (`reading`, `mapping`), if the request is still current and unfinished. */
-    async advance(id: string, requestedAt: Date, status: "reading" | "mapping", extra: { pageCount?: number } = {}) {
+    /** Moves an analysis on to `reading`, if the request is still current and unfinished. `mapping` is `claimPages`. */
+    async advance(id: string, requestedAt: Date, status: "reading") {
       const rows = await db
         .update(material)
-        .set({ status, ...extra, updatedAt: sql`now()` })
+        .set({ status, updatedAt: sql`now()` })
         .where(and(forRequest(id, requestedAt), inArray(material.status, IN_PROGRESS)))
         .returning({ id: material.id });
       return rows.length > 0;
     },
 
-    /** Ends an analysis with the fix the student sees. */
-    async fail(id: string, requestedAt: Date, failMessage: string) {
+    /**
+     * Takes a file's pages out of the student's allowance and moves it on to
+     * `mapping`, in one step under a lock per student, so two files analysed
+     * at once can't both fit in the room that's left for one. `limit` null:
+     * no limit (Plus). "stale": the request is no longer current.
+     */
+    async claimPages(
+      id: string,
+      requestedAt: Date,
+      { userId, pageCount, limit }: { userId: string; pageCount: number; limit: number | null },
+    ): Promise<"claimed" | "stale" | { over: { used: number } }> {
+      return db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`pages:${userId}`}, 0))`);
+        if (limit !== null) {
+          const used = await pagesHeld(tx, userId, id);
+          if (used + pageCount > limit) return { over: { used } };
+        }
+        const rows = await tx
+          .update(material)
+          .set({ status: "mapping", pageCount, updatedAt: sql`now()` })
+          .where(and(forRequest(id, requestedAt), inArray(material.status, IN_PROGRESS)))
+          .returning({ id: material.id });
+        return rows.length > 0 ? "claimed" : "stale";
+      });
+    },
+
+    /** Pages of the student's material that analysis has read or is reading, across every topic. */
+    pagesHeld(userId: string): Promise<number> {
+      return pagesHeld(db, userId);
+    },
+
+    /** Ends an analysis with the fix the student sees, and which failure it was. */
+    async fail(id: string, requestedAt: Date, failMessage: string, failCode: string | null = null) {
       await db
         .update(material)
-        .set({ status: "failed", failMessage, updatedAt: sql`now()` })
+        .set({ status: "failed", failMessage, failCode, updatedAt: sql`now()` })
         .where(and(forRequest(id, requestedAt), inArray(material.status, IN_PROGRESS)));
     },
 
@@ -142,7 +194,7 @@ export function createAnalysisRepository(db: Database) {
             await tx.insert(concept).values(concepts.map((c, j) => ({ sectionId: row!.id, sortOrder: j, ...c })));
           }
         }
-        await tx.update(material).set({ status: "ready", failMessage: null, updatedAt: sql`now()` }).where(eq(material.id, id));
+        await tx.update(material).set({ status: "ready", failMessage: null, failCode: null, updatedAt: sql`now()` }).where(eq(material.id, id));
         return true;
       });
     },

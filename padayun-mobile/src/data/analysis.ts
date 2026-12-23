@@ -5,6 +5,7 @@ import { authClient } from '@/lib/auth';
 
 import { type ApiMaterial, materialKeys } from './materials';
 import { refreshPlans } from './plan-keys';
+import { refreshSubscription } from './subscription';
 import { topicKeys } from './topics';
 
 /**
@@ -86,6 +87,7 @@ export function useRequestAnalysis(topicId: string) {
       queryClient.invalidateQueries({ queryKey: materialKeys.list(userId, topicId) }),
       queryClient.invalidateQueries({ queryKey: keys.result(userId, topicId) }),
       queryClient.invalidateQueries({ queryKey: topicKeys.all(userId) }),
+      refreshSubscription(queryClient, userId),
     ]);
   return useMutation({
     mutationFn: async (materialIds: string[]) =>

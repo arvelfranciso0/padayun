@@ -34,6 +34,8 @@ const FAILURES = {
   },
   file_missing: { retry: false, message: "We couldn’t find this file on our side any more. Remove it and upload it again." },
   user_budget: { retry: false, message: "You’ve used today’s analysis allowance. Tap Try again tomorrow." },
+  /** Past the free plan's pages (src/billing/limits.ts). Its message always comes from `freePagesMessage`. */
+  free_pages: { retry: false, message: "Free covers 20 pages of material. Remove a file, or go Plus for unlimited pages." },
 } as const;
 
 export type FailureKind = keyof typeof FAILURES;

@@ -1,6 +1,7 @@
 import type { Analyser, ConceptsPass, SectionsPass } from "../analysis/analyser.js";
 import { prepare } from "../analysis/extract.js";
 import { AnalysisFailure } from "../analysis/failure.js";
+import { FREE_LIMITS, freePagesMessage } from "../billing/limits.js";
 import { costMicros } from "../analysis/pricing.js";
 import { logger } from "../lib/logger.js";
 import type { Storage } from "../lib/storage.js";
@@ -23,6 +24,8 @@ export type AnalyseDeps = {
   analyser: Analyser | undefined;
   /** Daily caps in dollars (CLAUDE.md §7, layer 3). */
   budgets: { perUserUsd: number; globalUsd: number };
+  /** Whether the student has Plus right now, which lifts the free page allowance (§7, layer 2). */
+  hasPlus: (userId: string) => Promise<boolean>;
 };
 
 export type AnalyseOutcome = "ready" | "failed" | "skipped";
@@ -43,7 +46,7 @@ export async function analyseMaterial(
   data: AnalysisJobs["analyse-material"],
   { lastAttempt }: { lastAttempt: boolean },
 ): Promise<AnalyseOutcome> {
-  const { analysis, storage, analyser, budgets } = deps;
+  const { analysis, storage, analyser, budgets, hasPlus } = deps;
   const requestedAt = new Date(data.requestedAt);
   const target = await analysis.findTarget(data.materialId);
   if (
@@ -57,7 +60,7 @@ export async function analyseMaterial(
   const log = logger.child({ materialId: target.id });
 
   const fail = async (failure: AnalysisFailure): Promise<AnalyseOutcome> => {
-    await analysis.fail(target.id, requestedAt, failure.fix);
+    await analysis.fail(target.id, requestedAt, failure.fix, failure.kind);
     log.info({ kind: failure.kind }, "analysis: failed with a fix");
     return "failed";
   };
@@ -90,7 +93,13 @@ export async function analyseMaterial(
     if (!bytes) return await fail(new AnalysisFailure("file_missing"));
     const file = await prepare(bytes, target.mimeType);
 
-    if (!(await analysis.advance(target.id, requestedAt, "mapping", { pageCount: file.pageCount }))) return "skipped";
+    // The free allowance is checked here, once the pages are counted and before Claude is paid to read them.
+    const limit = (await hasPlus(target.userId)) ? null : FREE_LIMITS.pages;
+    const claim = await analysis.claimPages(target.id, requestedAt, { userId: target.userId, pageCount: file.pageCount, limit });
+    if (claim === "stale") return "skipped";
+    if (claim !== "claimed") {
+      return await fail(new AnalysisFailure("free_pages", { message: freePagesMessage(file.pageCount, claim.over.used) }));
+    }
     const outline = await analyser.sections(file);
     await record("sections", outline.usage);
     if (outline.outcome !== "mapped") return await fail(new AnalysisFailure(outline.outcome));

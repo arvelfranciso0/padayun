@@ -2,6 +2,7 @@ export * from "./analysis-run.js";
 export * from "./auth.js";
 export * from "./auth-limit.js";
 export * from "./concept.js";
+export * from "./entitlement.js";
 export * from "./feedback.js";
 export * from "./material.js";
 export * from "./material-page.js";

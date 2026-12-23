@@ -16,6 +16,7 @@ describe("parseEnv", () => {
       S3_REGION: "us-east-1",
       S3_FORCE_PATH_STYLE: false,
       PWNED_PASSWORDS_CHECK: "on",
+      REVENUECAT_ENTITLEMENT: "plus",
       ANALYSIS_MODEL: "claude-opus-5-5",
       ANALYSIS_EFFORT: "medium",
       ANALYSIS_USER_DAILY_BUDGET_USD: 2,

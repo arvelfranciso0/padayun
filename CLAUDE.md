@@ -220,6 +220,8 @@ These are business rules, not abuse controls: free = 1 topic + 20 pages; Plus = 
 
 Enforce in middleware against a `usage_counter` row. Return a **distinct error code** the app maps to the paywall screen, and mirror the limits in the UI so hitting the wall is never a surprise.
 
+**As built (M10, 2026-12-23):** Free is *limits only*: it keeps rescheduling, Won't fit and weak areas, so paywall copy must never imply otherwise. There is no `usage_counter`. Limits count what the student **holds now**: topics they have, and pages of material that are `mapping` or `ready`, so deleting a topic or file gives the room back. Each limit is checked under a per-user `pg_advisory_xact_lock` (topic insert; the worker's page claim) so two requests at once can't both squeeze in. A refusal is `402` with code `quota_exceeded`; a file refused in the worker fails with `failCode: "free_pages"`.
+
 ### Layer 3 — outbound budget guard
 
 Per-user and global daily spend caps on the Anthropic side, with the queue backing off on 429 rather than hammering.
@@ -324,6 +326,8 @@ Server state via **TanStack Query**, persisted with `@tanstack/query-async-stora
 Confirmed present in SDK 57 (not yet re-checked against the SDK 58 docs): `expo-secure-store`, `expo-file-system`, `expo-document-picker`, `expo-image-picker`, `expo-network`, `expo-notifications`, `expo-background-task`. `react-native-reanimated` is already installed and covers the design's single 10px rise.
 
 **RevenueCat flow:** products in App Store Connect / Play Console → RevenueCat offerings → purchase in-app → RevenueCat webhook → backend writes `entitlement` → **the app reads entitlement from the backend, not the SDK cache**, for anything that gates server work. Apple and Google require IAP for this subscription; Stripe alone is not an option in-app.
+
+**As built (M10):** the webhook is `POST /api/billing/revenuecat`, authenticated by the dashboard's Authorization header (`REVENUECAT_WEBHOOK_AUTH`). It ignores what the event claims and re-fetches the subscriber from RevenueCat's REST API (`REVENUECAT_SECRET_KEY`), then writes `entitlement`. After a purchase the app calls `POST /api/subscription/refresh`, which does the same fetch. With no secret key, everyone is on Free and the paywall says nothing can be bought. `react-native-purchases` runs in **Browser Mode** in Expo Go and on web, which accepts only a Test Store key; real store purchases need `expo-dev-client` and a development build.
 
 ---
 
