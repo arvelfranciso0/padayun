@@ -1039,18 +1039,78 @@ describe.skipIf(!url)("auth", () => {
         expect((await logIn(EMAIL, "physics notes 303")).status).toBe(200);
       });
 
-      it("counts a wrong current password on change-password against the same streak", async () => {
-        await signedUpAndVerified();
+      /** A phone that's signed in, before anyone starts guessing. */
+      const signedInPhone = async () => {
         const phone = request.agent(spread);
         expect((await phone.post("/api/auth/sign-in/email").set(elsewhere()).send({ email: EMAIL, password: PASSWORD })).status).toBe(200);
-        const change = (currentPassword: string) =>
-          phone.post("/api/auth/change-password").set(elsewhere()).send({ currentPassword, newPassword: "chemistry lab 202" });
-        for (let n = 0; n < RULE.free; n++) expect((await change(WRONG_PASSWORD)).status).toBe(400);
+        return {
+          change: (currentPassword: string) =>
+            phone.post("/api/auth/change-password").set(elsewhere()).send({ currentPassword, newPassword: "chemistry lab 202" }),
+          remove: (password: string) => phone.post("/api/auth/delete-user").set(elsewhere()).send({ password }),
+        };
+      };
+      /** Enough wrong logins from strangers that logging in is paused. */
+      const loginsPaused = async () => {
+        for (let n = 0; n < RULE.free; n++) await logIn(EMAIL, WRONG_PASSWORD);
+        expect((await logIn(EMAIL, PASSWORD)).status).toBe(429);
+      };
 
-        const paused = await change(PASSWORD);
+      it("still lets a signed-in owner change their password while strangers have logging in paused", async () => {
+        await signedUpAndVerified();
+        const phone = await signedInPhone();
+        await loginsPaused();
+
+        const changed = await phone.change(PASSWORD);
+
+        expect(changed.status).toBe(200);
+        // The new password is the way back in from anywhere else, once the pause is over.
+        await waitSince(RULE.maxDelaySeconds);
+        expect((await logIn(EMAIL, "chemistry lab 202")).status).toBe(200);
+      });
+
+      it("still lets a signed-in owner delete their account while strangers have logging in paused", async () => {
+        await signedUpAndVerified();
+        const phone = await signedInPhone();
+        await loginsPaused();
+
+        expect((await phone.remove(PASSWORD)).status).toBe(200);
+        expect(await database.db.select().from(user)).toEqual([]);
+      });
+
+      it(`pauses the current-password check on its own streak after ${RULE.free} wrong in a row, across change and delete`, async () => {
+        await signedUpAndVerified();
+        const phone = await signedInPhone();
+        for (let n = 0; n < RULE.free; n++) {
+          const res = n % 2 === 0 ? await phone.change(WRONG_PASSWORD) : await phone.remove(WRONG_PASSWORD);
+          expect(res.status).toBe(400);
+        }
+
+        const paused = await phone.change(PASSWORD);
 
         expect(paused.status).toBe(429);
         expect(paused.body.code).toBe("TOO_MANY_WRONG_PASSWORDS");
+        expect(paused.body.message).toContain("paused changing the password and deleting this account");
+        expect(Number(paused.headers["retry-after"])).toBeLessThanOrEqual(delayAfter(RULE.free, "session_password"));
+        expect((await phone.remove(PASSWORD)).status).toBe(429);
+        expect(await database.db.select().from(user)).toHaveLength(1);
+        // Guessing from a phone someone has picked up doesn't pause the owner's logins elsewhere.
+        expect((await logIn(EMAIL, PASSWORD)).status).toBe(200);
+      });
+
+      it("ends a paused current-password check once the password is reset by email", async () => {
+        await signedUpAndVerified();
+        const phone = await signedInPhone();
+        for (let n = 0; n < RULE.free; n++) await phone.change(WRONG_PASSWORD);
+        expect((await phone.change(PASSWORD)).status).toBe(429);
+
+        await request(spread).post("/api/auth/email-otp/request-password-reset").set(elsewhere()).send({ email: EMAIL });
+        const reset = await request(spread)
+          .post("/api/auth/email-otp/reset-password")
+          .set(elsewhere())
+          .send({ email: EMAIL, otp: mail.codeFor(EMAIL), password: "physics notes 303" });
+        expect(reset.status).toBe(200);
+
+        expect(await database.db.select().from(authCodeFailure)).toEqual([]);
       });
     });
 
