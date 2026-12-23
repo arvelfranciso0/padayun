@@ -471,6 +471,34 @@ describe("what RevenueCat reports that counts as Plus", () => {
     expect(await review.plusFor("u")).toMatchObject({ store: "app_store", sandbox: true });
   });
 
+  it("doesn't count Plus whose purchase can't be found or doesn't say where it was made", async () => {
+    const noRecord = subscriberWithPlus();
+    noRecord.subscriber.subscriptions = {} as typeof noRecord.subscriber.subscriptions;
+    const noStore = subscriberWithPlus();
+    delete (noStore.subscriber.subscriptions.padayon_plus_term as { store?: string }).store;
+
+    for (const body of [noRecord, noStore]) {
+      const rc = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(body) });
+      expect(await rc.plusFor("u")).toBeNull();
+    }
+  });
+
+  it("reads a one-off purchase, and takes one that doesn't say it was paid for as a test purchase", async () => {
+    const oneOff = (purchase: Record<string, unknown>) => {
+      const body = subscriberWithPlus();
+      return {
+        ...body,
+        subscriber: { ...body.subscriber, subscriptions: {}, non_subscriptions: { padayon_plus_term: [purchase] } },
+      };
+    };
+
+    const paid = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(oneOff({ store: "APP_STORE", is_sandbox: false })) });
+    const unsaid = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(oneOff({ store: "APP_STORE" })) });
+
+    expect(await paid.plusFor("u")).toMatchObject({ store: "app_store", sandbox: false, willRenew: false });
+    expect(await unsaid.plusFor("u")).toBeNull();
+  });
+
   it("counts a paid store purchase", async () => {
     const paid = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(subscriberWithPlus()) });
 

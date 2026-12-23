@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { logger } from "../lib/logger.js";
 import type { PlusState } from "../repositories/entitlement-repository.js";
 
 const API = "https://api.revenuecat.com/v1";
@@ -39,6 +40,10 @@ const SubscriberResponse = z.object({
           billing_issues_detected_at: date.nullable().optional(),
         }),
       )
+      .default({}),
+    /** One-off purchases, by product: each purchase of it, oldest first. */
+    non_subscriptions: z
+      .record(z.string(), z.array(z.object({ store: z.string().optional(), is_sandbox: z.boolean().optional() })))
       .default({}),
     management_url: z.string().url().nullable().optional(),
   }),
@@ -89,12 +94,20 @@ export function createRevenueCat({
       const parsed = SubscriberResponse.safeParse(await res.json().catch(() => undefined));
       if (!parsed.success) throw new RevenueCatUnavailable("RevenueCat's answer wasn't the expected shape", { cause: parsed.error });
 
-      const { entitlements, subscriptions, management_url } = parsed.data.subscriber;
+      const { entitlements, subscriptions, non_subscriptions, management_url } = parsed.data.subscriber;
       const plus = entitlements[entitlementId];
       if (!plus) return null;
       const sub = subscriptions[plus.product_identifier];
-      const store = sub?.store?.toLowerCase() ?? "unknown";
-      const sandbox = sub?.is_sandbox ?? false;
+      // Where Plus came from decides whether it counts, so a purchase whose
+      // origin can't be read doesn't count (§6): fail closed, and say so.
+      const purchase = sub ?? non_subscriptions[plus.product_identifier]?.at(-1);
+      if (!purchase?.store) {
+        logger.warn({ product: plus.product_identifier }, "billing: Plus without a readable purchase record, not counted");
+        return null;
+      }
+      const store = purchase.store.toLowerCase();
+      // Unsaid is taken as a test purchase.
+      const sandbox = purchase.is_sandbox ?? true;
       // A purchase that cost nothing isn't Plus unless this server was told to let it be (§6).
       if (store === "test_store" ? !allowTestStore : sandbox && !allowSandbox) return null;
       const periodType = sub?.period_type?.toLowerCase() ?? "normal";
