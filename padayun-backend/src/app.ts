@@ -1,6 +1,6 @@
 import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
-import express from "express";
+import express, { type RequestHandler } from "express";
 import helmet from "helmet";
 
 import type { Auth } from "./auth/index.js";
@@ -12,6 +12,7 @@ import type { Storage } from "./lib/storage.js";
 import { readAuthBody } from "./middleware/auth-body.js";
 import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
+import { identify, type RateLimitName } from "./middleware/rate-limits.js";
 import { requestLog } from "./middleware/request-log.js";
 import { adaptRouter } from "./routes/adapt.js";
 import { analysisRouter } from "./routes/analysis.js";
@@ -44,8 +45,11 @@ import { createTopicService } from "./services/topic-service.js";
  * 2. Better Auth at /api/auth/*splat, BEFORE express.json(), or it receives an
  *    empty body (CLAUDE.md §4). readAuthBody caps its body (64 KB), since no
  *    body parser's limit reaches it, and clientIp runs just before it.
- * 3. JSON body parsing, then routes.
- * 4. 404, then the error handler, always last.
+ * 3. The rate limits (§7 layer 1), after a single session lookup so they
+ *    count per student: one for all of /api, tighter ones on starting an
+ *    upload and on asking for analysis. RevenueCat's webhook is left out.
+ * 4. JSON body parsing, then routes.
+ * 5. 404, then the error handler, always last.
  *
  * Better Auth answers its own errors as `{ code, message }`, the shape its
  * client expects. Every other route uses `{ error: { code, message } }`.
@@ -60,6 +64,7 @@ export function createApp({
   analysisBudgetUsd = env.ANALYSIS_USER_DAILY_BUDGET_USD,
   revenueCat,
   revenueCatWebhookAuth,
+  rateLimits,
   now,
 }: {
   config?: Pick<Env, "CORS_ORIGINS" | "TRUST_PROXY">;
@@ -88,6 +93,12 @@ export function createApp({
   revenueCat?: RevenueCat;
   /** The Authorization value RevenueCat's webhook carries. Without it, or `revenueCat`, there's no webhook. */
   revenueCatWebhookAuth?: string;
+  /**
+   * The abuse limits, from createRateLimits. index.ts always passes them;
+   * without them nothing is limited, so tests about other things needn't
+   * stay under them.
+   */
+  rateLimits?: Record<RateLimitName, RequestHandler>;
   /** The clock the services read "today" from. Tests pass a fixed one. */
   now?: () => Date;
 }) {
@@ -108,6 +119,15 @@ export function createApp({
   app.use(requestLog);
 
   app.all("/api/auth/*splat", readAuthBody(), clientIp, toNodeHandler(auth));
+
+  if (rateLimits) {
+    // Server to server, authenticated, and from RevenueCat's few addresses: a limit would only drop its retries.
+    const limited = express.Router();
+    limited.use(identify(auth), rateLimits.api);
+    limited.post("/api/topics/:id/materials", rateLimits.uploads);
+    limited.post("/api/topics/:id/analysis", rateLimits.analysis);
+    app.use((req, res, next) => (req.path === "/api/billing/revenuecat" || !req.path.startsWith("/api/") ? next() : limited(req, res, next)));
+  }
 
   app.use(express.json({ limit: "1mb" }));
 

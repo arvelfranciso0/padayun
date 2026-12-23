@@ -1,3 +1,5 @@
+import { Redis } from "ioredis";
+
 import { createApp } from "./app.js";
 import { createRevenueCat } from "./billing/revenuecat.js";
 import { noBreachCheck, pwnedPasswords } from "./auth/breached.js";
@@ -15,6 +17,7 @@ import { createAnalysisQueue, redisConnection } from "./jobs/queues.js";
 import { logger } from "./lib/logger.js";
 import { mailerFor } from "./lib/mailer.js";
 import { createStorage } from "./lib/storage.js";
+import { createRateLimits } from "./middleware/rate-limits.js";
 
 // Sign-up, password reset and email changes all depend on emailed codes, so
 // check the mailer before anything else starts.
@@ -32,6 +35,11 @@ const auth = createAuth({
 });
 // The API only adds analysis jobs; the worker runs them and holds the Claude key (§6).
 const analysisQueue = createAnalysisQueue(redisConnection(requireRedisUrl(env)));
+// The abuse limits' counts (§7 layer 1), shared by every API instance. A
+// command that Redis doesn't answer within a second fails, so a Redis outage
+// can't leave requests waiting on the limits.
+const limitsRedis = new Redis(requireRedisUrl(env), { maxRetriesPerRequest: 1, commandTimeout: 1_000 });
+limitsRedis.on("error", (err) => logger.warn({ err }, "rate limits: Redis connection error"));
 // Plus comes only from RevenueCat (§8e). Without its secret key everyone is on Free.
 const revenueCatSettings = requireRevenueCatSettings(env);
 const revenueCat =
@@ -54,6 +62,7 @@ const app = createApp({
   db: database.db,
   storage,
   analysisQueue,
+  rateLimits: createRateLimits({ redis: limitsRedis }),
   ...(revenueCat && { revenueCat }),
   ...(revenueCatSettings?.webhookAuth && { revenueCatWebhookAuth: revenueCatSettings.webhookAuth }),
 });
@@ -76,7 +85,7 @@ function shutdown(signal: NodeJS.Signals) {
   logger.info({ signal }, "shutting down");
   server.close(() => {
     storage.close();
-    Promise.all([analysisQueue.close(), database.close()])
+    Promise.all([analysisQueue.close(), database.close(), limitsRedis.quit()])
       .catch((err: unknown) => logger.error({ err }, "closing the database pool failed"))
       .finally(() => process.exit(0));
   });
