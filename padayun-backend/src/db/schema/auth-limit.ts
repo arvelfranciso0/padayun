@@ -6,7 +6,7 @@ import { check, integer, pgEnum, primaryKey, snakeCase, text, timestamp } from "
  * kind can't lock the owner out of another: a burst of verification codes or
  * wrong guesses at them doesn't block a password reset.
  */
-export const authCodeKind = pgEnum("auth_code_kind", ["verification", "reset", "email_change", "password"]);
+export const authCodeKind = pgEnum("auth_code_kind", ["verification", "reset", "email_change", "password", "session_password"]);
 
 /**
  * Per-account code limits (src/auth/account-limits.ts). Better Auth's own
@@ -36,7 +36,7 @@ export const authCodeSend = snakeCase.table(
 );
 
 /**
- * Wrong codes (or, for kind "password", wrong passwords) in a row for one
+ * Wrong codes (or, for the two password kinds, wrong passwords) in a row for one
  * address, per kind. Past the first few, each one makes the next guess wait
  * longer. A right one clears the row, and a day without a wrong one forgets
  * it.

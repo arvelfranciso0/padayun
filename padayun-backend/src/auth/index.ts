@@ -13,7 +13,7 @@ import { logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
 import type { Storage } from "../lib/storage.js";
 import { userPrefix } from "../services/material-rules.js";
-import { type AccountLimits, type CodeKind, createAccountLimits, type Held, waitFor } from "./account-limits.js";
+import { type AccountLimits, type CodeKind, createAccountLimits, type Held, PASSWORD_KINDS, waitFor } from "./account-limits.js";
 import type { BreachCheck } from "./breached.js";
 import { CODE_EXPIRES_IN_SECONDS, codeEmail, passwordChangedEmail } from "./emails.js";
 import { authLog, reportAuthError } from "./log.js";
@@ -115,8 +115,10 @@ const SENDS_CODE: Record<string, CodeAt> = {
  */
 const CHECKS_CODE: Record<string, CodeAt> = {
   [SIGN_IN]: { from: "email", kind: "password" },
-  [CHANGE_PASSWORD]: { from: "session", kind: "password" },
-  "/delete-user": { from: "session", kind: "password" },
+  // The current password, from a signed-in session: its own streak, so failed
+  // logins by someone else can't stop the owner changing it (account-limits.ts).
+  [CHANGE_PASSWORD]: { from: "session", kind: "session_password" },
+  "/delete-user": { from: "session", kind: "session_password" },
   "/email-otp/check-verification-otp": { from: "email", kind: "by-type" },
   [VERIFY_EMAIL]: { from: "email", kind: "verification" },
   "/email-otp/reset-password": { from: "email", kind: "reset" },
@@ -167,6 +169,14 @@ const WRONG_PASSWORDS = {
   message: (wait: string) =>
     `That's several wrong passwords in a row, so we've paused logging in to this account to keep it safe. ` +
     `Try again in ${wait}, or reset your password by email now.`,
+};
+
+/** The current password, asked for by changing it or deleting the account. */
+const WRONG_CURRENT_PASSWORDS = {
+  code: "TOO_MANY_WRONG_PASSWORDS",
+  message: (wait: string) =>
+    `That's several wrong passwords in a row, so we've paused changing the password and deleting this account ` +
+    `to keep it safe. Try again in ${wait}, or reset your password by email now.`,
 };
 
 /** What an auth hook is handed. */
@@ -253,7 +263,8 @@ function guardFor(limits: AccountLimits, breached: BreachCheck) {
       const taken = limit === "send" ? await limits.takeSend(kind, address) : await limits.takeFailure(kind, address);
       if (!taken.ok) {
         await Promise.all(held.map((h) => limits.release(h)));
-        const { code, message } = kind === "password" ? WRONG_PASSWORDS : LIMITED[limit];
+        const { code, message } =
+          kind === "password" ? WRONG_PASSWORDS : kind === "session_password" ? WRONG_CURRENT_PASSWORDS : LIMITED[limit];
         throw new APIError(
           "TOO_MANY_REQUESTS",
           { code, message: message(waitFor(taken.retryAfterSeconds)) },
@@ -482,10 +493,10 @@ export function createAuth({
       password: paddedHasher(),
       // A reset is what you do when you think someone else has your password.
       revokeSessionsOnPasswordReset: true,
-      // Tell the owner, and end any streak of wrong passwords: whoever reset it holds the inbox.
+      // Tell the owner, and end both streaks of wrong passwords: whoever reset it holds the inbox.
       onPasswordReset: async ({ user }) => {
         notifyPasswordChanged(mailer, user.email, "reset");
-        await limits.clearStreak("password", user.email).catch((err: unknown) => {
+        await Promise.all(PASSWORD_KINDS.map((kind) => limits.clearStreak(kind, user.email))).catch((err: unknown) => {
           logger.warn({ err }, "auth: clearing wrong passwords after a reset failed");
         });
       },

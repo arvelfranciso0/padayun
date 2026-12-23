@@ -28,15 +28,22 @@ import { authCodeFailure, type authCodeKind, authCodeSend } from "../db/schema/i
  * A refused guess or send isn't counted, so hammering at a paused address
  * doesn't make the pause longer.
  *
- * Wrong passwords (kind "password": logging in, changing the password,
- * deleting the account) use the same streak, with more room for typos and
- * a lower cap: a password has far more guesses to get through than a code,
+ * Wrong passwords use the same streak, with more room for typos and a
+ * lower cap: a password has far more guesses to get through than a code,
  * and being kept out of your own account is worse than waiting for a code.
  * Past 10 in a row the waits double from a minute up to 15 minutes, so an
  * attacker spreading guesses over many IPs gets about a hundred a day,
  * against a 12-character password that isn't on any breach list, while the
  * owner is never paused for more than 15 minutes after the attacker stops.
  * A right password clears the streak, and so does resetting it by email.
+ *
+ * They are two streaks, not one. Kind "password" is logging in, which anyone
+ * who knows the address can try. Kind "session_password" is the current
+ * password asked for by changing it or deleting the account, which only a
+ * signed-in session can try. Kept apart, a stranger failing to log in can't
+ * stop the owner changing their password from a phone that's still signed
+ * in, which is just when they'd want to; and someone holding an unlocked
+ * phone can't pause the owner's logins by guessing there.
  */
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -62,8 +69,12 @@ export const CODE_LIMITS = {
 
 export type CodeKind = (typeof authCodeKind.enumValues)[number];
 
+/** The kinds whose attempts are passwords, not emailed codes. */
+export const PASSWORD_KINDS: readonly CodeKind[] = ["password", "session_password"];
+
 /** The streak rule for a kind of attempt. */
-export const streakRule = (kind: CodeKind): StreakRule => (kind === "password" ? CODE_LIMITS.wrongPasswords : CODE_LIMITS.wrongCodes);
+export const streakRule = (kind: CodeKind): StreakRule =>
+  PASSWORD_KINDS.includes(kind) ? CODE_LIMITS.wrongPasswords : CODE_LIMITS.wrongCodes;
 
 /** One counted attempt, so it can be given back (or, for a right code, cleared). */
 export type Held = { limit: "send" | "failure"; kind: CodeKind; emailKey: string; stamp: Date };
