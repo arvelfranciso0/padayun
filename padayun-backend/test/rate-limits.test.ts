@@ -73,6 +73,18 @@ describe("the API limit, signed out", () => {
     }
   });
 
+  it("counts a path however it's spelled, since the routes ignore case and a trailing slash", async () => {
+    const app = limitedApp();
+
+    for (let i = 0; i < SMALL.api.limit; i++) {
+      await request(app).get(i % 2 === 0 ? "/API/me" : "/api/Me/");
+    }
+
+    expect((await request(app).get("/Api/ME")).status).toBe(429);
+    // The exemption is spelled loosely too, and still only covers the webhook.
+    expect((await request(app).post("/API/Billing/RevenueCat/").send({})).status).toBe(404);
+  });
+
   it("counts by the address Express trusts, so a made-up X-Forwarded-For doesn't buy a fresh allowance", async () => {
     const app = limitedApp({ trustProxy: 0 });
 
@@ -125,6 +137,15 @@ describe("the upload and analysis limits", () => {
       "That’s a lot of analyses asked for in a short time, and each one costs money to run. Try again in 60 minutes.",
     );
     expect(Number(res.headers["retry-after"])).toBeGreaterThan(59 * 60);
+  });
+
+  it("can't be dodged by spelling the analysis path in capitals", async () => {
+    const app = limitedApp({ settings });
+
+    await request(app).post("/API/topics/a/analysis").send({});
+
+    expect((await request(app).post("/Api/Topics/b/Analysis/").send({})).status).toBe(429);
+    expect((await request(app).post("/API/TOPICS/c/MATERIALS").send({})).status).toBe(404);
   });
 
   it("keeps the production numbers far above what the app itself sends", () => {

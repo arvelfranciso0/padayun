@@ -122,11 +122,14 @@ export function createApp({
 
   if (rateLimits) {
     // Server to server, authenticated, and from RevenueCat's few addresses: a limit would only drop its retries.
+    // Mounted, not compared by hand, so it matches exactly what the routes
+    // match: Express ignores case and a trailing slash, and /API/… must count too.
     const limited = express.Router();
     limited.use(identify(auth), rateLimits.api);
-    limited.post("/api/topics/:id/materials", rateLimits.uploads);
-    limited.post("/api/topics/:id/analysis", rateLimits.analysis);
-    app.use((req, res, next) => (req.path === "/api/billing/revenuecat" || !req.path.startsWith("/api/") ? next() : limited(req, res, next)));
+    limited.post("/topics/:id/materials", rateLimits.uploads);
+    limited.post("/topics/:id/analysis", rateLimits.analysis);
+    const isWebhook = (path: string) => path.toLowerCase().replace(/\/+$/, "") === "/billing/revenuecat";
+    app.use("/api", (req, res, next) => (isWebhook(req.path) ? next() : limited(req, res, next)));
   }
 
   app.use(express.json({ limit: "1mb" }));
