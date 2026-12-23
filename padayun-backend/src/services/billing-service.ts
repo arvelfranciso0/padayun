@@ -58,8 +58,10 @@ export function createBillingService({
 
   async function sync(userId: string) {
     if (!revenueCat) throw notSetUp();
+    // Timed before asking, so a slower answer to an earlier question can't win (save drops it).
+    const askedAt = now();
     const state = await revenueCat.plusFor(userId);
-    await entitlements.save(userId, state, now());
+    await entitlements.save(userId, state, askedAt);
   }
 
   async function status(userId: string): Promise<SubscriptionStatus> {

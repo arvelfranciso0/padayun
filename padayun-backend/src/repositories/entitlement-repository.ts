@@ -1,7 +1,7 @@
-import { and, count, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "../db/index.js";
-import { entitlement, topic, user } from "../db/schema/index.js";
+import { entitlement, entitlementCheck, topic, user } from "../db/schema/index.js";
 import { pagesHeld } from "./analysis-repository.js";
 
 export type EntitlementRow = typeof entitlement.$inferSelect;
@@ -28,16 +28,36 @@ export function createEntitlementRepository(db: Database) {
       return row !== undefined;
     },
 
-    /** Stores what RevenueCat reported. Null: it has no Plus for this user at all, so any row goes. */
-    async save(userId: string, state: PlusState | null, syncedAt: Date): Promise<void> {
-      if (!state) {
-        await db.delete(entitlement).where(eq(entitlement.userId, userId));
-        return;
-      }
-      await db
-        .insert(entitlement)
-        .values({ userId, ...state, syncedAt })
-        .onConflictDoUpdate({ target: entitlement.userId, set: { ...state, syncedAt } });
+    /**
+     * Stores what RevenueCat reported to a question asked at `askedAt`. Null:
+     * it has no Plus for this user, so any row goes. "stale": an answer to a
+     * later question is already stored, and this one is dropped.
+     */
+    async save(userId: string, state: PlusState | null, askedAt: Date): Promise<"saved" | "stale"> {
+      return db.transaction(async (tx) => {
+        // Claims the right to write, and holds this user's row until commit, so
+        // two answers are written one after the other, in the order asked.
+        const [claimed] = await tx
+          .insert(entitlementCheck)
+          .values({ userId, askedAt })
+          .onConflictDoUpdate({
+            target: entitlementCheck.userId,
+            set: { askedAt },
+            setWhere: sql`${entitlementCheck.askedAt} <= excluded.asked_at`,
+          })
+          .returning({ userId: entitlementCheck.userId });
+        if (!claimed) return "stale";
+
+        if (!state) {
+          await tx.delete(entitlement).where(eq(entitlement.userId, userId));
+        } else {
+          await tx
+            .insert(entitlement)
+            .values({ userId, ...state, syncedAt: askedAt })
+            .onConflictDoUpdate({ target: entitlement.userId, set: { ...state, syncedAt: askedAt } });
+        }
+        return "saved";
+      });
     },
 
     /** Which of these ids are accounts here. A webhook names RevenueCat ids, some of them anonymous. */

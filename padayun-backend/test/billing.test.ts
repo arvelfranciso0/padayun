@@ -3,8 +3,10 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app.js";
+import { freePagesMessage } from "../src/billing/limits.js";
 import { createRevenueCat } from "../src/billing/revenuecat.js";
 import { createDatabase } from "../src/db/index.js";
+import { createEntitlementRepository, type PlusState } from "../src/repositories/entitlement-repository.js";
 import { createTopicRepository } from "../src/repositories/topic-repository.js";
 import { entitlement, topic, user } from "../src/db/schema/index.js";
 import { addDays, utcDate } from "../src/lib/calendar-date.js";
@@ -30,6 +32,8 @@ function subscriberWithPlus({
   periodType = "trial",
   unsubscribed = null as string | null,
   billingIssue = null as string | null,
+  store = "PLAY_STORE",
+  sandbox = false,
 } = {}) {
   return {
     request_date: "2026-12-23T00:00:00Z",
@@ -40,8 +44,8 @@ function subscriberWithPlus({
       subscriptions: {
         padayon_plus_term: {
           period_type: periodType,
-          store: "PLAY_STORE",
-          is_sandbox: true,
+          store,
+          is_sandbox: sandbox,
           unsubscribe_detected_at: unsubscribed,
           billing_issues_detected_at: billingIssue,
           expires_date: expires,
@@ -233,7 +237,7 @@ describe.skipIf(!url)("billing", () => {
           productId: "padayon_plus_term",
           periodType: "trial",
           store: "play_store",
-          sandbox: true,
+          sandbox: false,
           // The grace period, being later, is when Plus really ends.
           expiresAt: "2099-01-04T00:00:00.000Z",
           willRenew: true,
@@ -394,6 +398,43 @@ describe.skipIf(!url)("billing", () => {
     });
   });
 
+  describe("two answers from RevenueCat, out of order", () => {
+    const PLUS: PlusState = {
+      productId: "padayon_plus_term",
+      periodType: "normal",
+      store: "play_store",
+      sandbox: false,
+      expiresAt: new Date("2099-01-01T00:00:00Z"),
+      willRenew: true,
+      billingIssue: false,
+      managementUrl: null,
+    };
+    const at = (minute: number) => new Date(Date.UTC(2027, 5, 1, 0, minute));
+
+    it("doesn't let an older answer put back Plus that a newer one removed", async () => {
+      const entitlements = createEntitlementRepository(database.db);
+      await entitlements.save(aId, PLUS, at(0));
+
+      // Asked at :02, answered first: Plus was refunded.
+      expect(await entitlements.save(aId, null, at(2))).toBe("saved");
+      // Asked at :01, before the refund, answered last.
+      expect(await entitlements.save(aId, PLUS, at(1))).toBe("stale");
+
+      expect(await entitlements.hasPlus(aId, at(3))).toBe(false);
+    });
+
+    it("doesn't let an older answer take away Plus that a newer one gave", async () => {
+      const entitlements = createEntitlementRepository(database.db);
+      await entitlements.save(aId, null, at(10));
+
+      expect(await entitlements.save(aId, PLUS, at(12))).toBe("saved");
+      expect(await entitlements.save(aId, null, at(11))).toBe("stale");
+
+      expect(await entitlements.hasPlus(aId, at(13))).toBe(true);
+      await entitlements.save(aId, null, at(20));
+    });
+  });
+
   // Last: it deletes Jo.
   it("deletes a student's Plus with their account", async () => {
     await givePlus(database.db, JO);
@@ -401,5 +442,48 @@ describe.skipIf(!url)("billing", () => {
     await database.db.delete(user).where(eq(user.id, bId));
 
     expect(await database.db.select().from(entitlement).where(eq(entitlement.userId, bId))).toEqual([]);
+  });
+});
+
+describe("what RevenueCat reports that counts as Plus", () => {
+  const answering = (body: unknown) => vi.fn<typeof globalThis.fetch>(async () => Response.json(body));
+
+  it("doesn't count a Test Store purchase, which anyone with the app's key can make, unless told to", async () => {
+    const body = subscriberWithPlus({ store: "TEST_STORE", sandbox: true });
+
+    const strict = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(body) });
+    // Allowing sandbox isn't allowing the Test Store.
+    const sandboxOnly = createRevenueCat({ secretKey: "sk", entitlementId: "plus", allowSandbox: true, fetch: answering(body) });
+    const dev = createRevenueCat({ secretKey: "sk", entitlementId: "plus", allowTestStore: true, fetch: answering(body) });
+
+    expect(await strict.plusFor("u")).toBeNull();
+    expect(await sandboxOnly.plusFor("u")).toBeNull();
+    expect(await dev.plusFor("u")).toMatchObject({ store: "test_store", sandbox: true });
+  });
+
+  it("doesn't count a store sandbox purchase unless told to", async () => {
+    const body = subscriberWithPlus({ store: "APP_STORE", sandbox: true });
+
+    const strict = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(body) });
+    const review = createRevenueCat({ secretKey: "sk", entitlementId: "plus", allowSandbox: true, fetch: answering(body) });
+
+    expect(await strict.plusFor("u")).toBeNull();
+    expect(await review.plusFor("u")).toMatchObject({ store: "app_store", sandbox: true });
+  });
+
+  it("counts a paid store purchase", async () => {
+    const paid = createRevenueCat({ secretKey: "sk", entitlementId: "plus", fetch: answering(subscriberWithPlus()) });
+
+    expect(await paid.plusFor("u")).toMatchObject({ store: "play_store", sandbox: false });
+  });
+});
+
+describe("freePagesMessage", () => {
+  it("says what a file counts as, and what room is left", () => {
+    expect(freePagesMessage(24, 0)).toMatch(/^This file has 24 pages, and Free has room for 20 more/);
+    expect(freePagesMessage(6, 18, 1)).toMatch(/^This deck has 1 slide but as much text as 6 pages, and Free has room for 2 more/);
+    // A deck whose slides are the count is spoken of like any file.
+    expect(freePagesMessage(30, 0, 30)).toMatch(/^This file has 30 pages/);
+    expect(freePagesMessage(3, 20)).toMatch(/your files already use them/);
   });
 });

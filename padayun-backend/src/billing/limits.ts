@@ -16,12 +16,19 @@ export const FREE_LIMITS = {
 /** The error code the app maps to the paywall (§7): distinct from every abuse limit's. */
 export const QUOTA_EXCEEDED = "quota_exceeded";
 
-/** The page allowance's fix, for a file that doesn't fit what's left of it. */
-export function freePagesMessage(pageCount: number, used: number): string {
+/**
+ * The page allowance's fix, for a file that doesn't fit what's left of it.
+ * `slides`: a deck's slide count, said when its text counts for more pages.
+ */
+export function freePagesMessage(pageCount: number, used: number, slides?: number): string {
   const room = FREE_LIMITS.pages - used;
   if (room <= 0) {
     return `Free covers ${FREE_LIMITS.pages} pages of material, and your files already use them. Remove a file you’ve finished with, or go Plus for unlimited pages.`;
   }
   const pages = pageCount === 1 ? "1 page" : `${pageCount} pages`;
-  return `This file has ${pages}, and Free has room for ${room} more (it covers ${FREE_LIMITS.pages}). Upload just the pages you need, remove a file, or go Plus for unlimited pages.`;
+  const size =
+    slides !== undefined && slides < pageCount
+      ? `This deck has ${slides === 1 ? "1 slide" : `${slides} slides`} but as much text as ${pages}`
+      : `This file has ${pages}`;
+  return `${size}, and Free has room for ${room} more (it covers ${FREE_LIMITS.pages}). Upload just the pages you need, remove a file, or go Plus for unlimited pages.`;
 }

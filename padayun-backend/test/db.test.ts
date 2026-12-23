@@ -69,6 +69,7 @@ describe.skipIf(!url)("database", () => {
       "concept",
       "concept_state",
       "entitlement",
+      "entitlement_check",
       "feedback",
       "material",
       "material_page",

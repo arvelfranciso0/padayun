@@ -60,11 +60,17 @@ const later = (a: string, b: string | null | undefined) => new Date(Math.max(Dat
 export function createRevenueCat({
   secretKey,
   entitlementId,
+  allowSandbox = false,
+  allowTestStore = false,
   fetch = globalThis.fetch,
 }: {
   secretKey: string;
   /** The entitlement that is Plus, as named in the RevenueCat dashboard. */
   entitlementId: string;
+  /** Store sandbox purchases count as Plus (TestFlight, store review). Off unless asked for. */
+  allowSandbox?: boolean;
+  /** RevenueCat Test Store purchases count as Plus. Anyone can make one: development only. */
+  allowTestStore?: boolean;
   fetch?: typeof globalThis.fetch;
 }) {
   return {
@@ -87,12 +93,16 @@ export function createRevenueCat({
       const plus = entitlements[entitlementId];
       if (!plus) return null;
       const sub = subscriptions[plus.product_identifier];
+      const store = sub?.store?.toLowerCase() ?? "unknown";
+      const sandbox = sub?.is_sandbox ?? false;
+      // A purchase that cost nothing isn't Plus unless this server was told to let it be (§6).
+      if (store === "test_store" ? !allowTestStore : sandbox && !allowSandbox) return null;
       const periodType = sub?.period_type?.toLowerCase() ?? "normal";
       return {
         productId: plus.product_identifier,
         periodType: PERIOD_TYPES.has(periodType) ? periodType : "normal",
-        store: sub?.store?.toLowerCase() ?? "unknown",
-        sandbox: sub?.is_sandbox ?? false,
+        store,
+        sandbox,
         expiresAt: plus.expires_date === null ? null : later(plus.expires_date, plus.grace_period_expires_date),
         willRenew: sub !== undefined && plus.expires_date !== null && !sub.unsubscribe_detected_at,
         billingIssue: Boolean(sub?.billing_issues_detected_at),

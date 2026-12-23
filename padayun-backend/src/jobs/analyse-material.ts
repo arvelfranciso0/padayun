@@ -95,10 +95,12 @@ export async function analyseMaterial(
 
     // The free allowance is checked here, once the pages are counted and before Claude is paid to read them.
     const limit = (await hasPlus(target.userId)) ? null : FREE_LIMITS.pages;
-    const claim = await analysis.claimPages(target.id, requestedAt, { userId: target.userId, pageCount: file.pageCount, limit });
+    const pageCount = file.billablePages;
+    const claim = await analysis.claimPages(target.id, requestedAt, { userId: target.userId, pageCount, limit });
     if (claim === "stale") return "skipped";
     if (claim !== "claimed") {
-      return await fail(new AnalysisFailure("free_pages", { message: freePagesMessage(file.pageCount, claim.over.used) }));
+      const message = freePagesMessage(pageCount, claim.over.used, file.unit === "slide" ? file.pageCount : undefined);
+      return await fail(new AnalysisFailure("free_pages", { message }));
     }
     const outline = await analyser.sections(file);
     await record("sections", outline.usage);

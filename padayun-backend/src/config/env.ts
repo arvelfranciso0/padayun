@@ -148,6 +148,24 @@ const EnvSchema = z.object({
     }),
   /** The RevenueCat entitlement that is Plus, as named in its dashboard. */
   REVENUECAT_ENTITLEMENT: z.string().min(1).default("plus"),
+  /**
+   * Whether App Store and Play *sandbox* purchases count as Plus. They cost
+   * nothing, and come from TestFlight testers and store reviewers. Off by
+   * default; turn it on for a store review, or on a test server.
+   */
+  REVENUECAT_ALLOW_SANDBOX: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  /**
+   * Whether RevenueCat *Test Store* purchases count as Plus. That is what
+   * Expo Go and the web build buy with, and its key ships in the app, so
+   * anyone can make one: local development only, refused in production.
+   */
+  REVENUECAT_ALLOW_TEST_STORE: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
   /** The API's public URL, e.g. http://localhost:3000. Required to start the server. */
   BETTER_AUTH_URL: z.url({ message: "BETTER_AUTH_URL must be a full URL like http://localhost:3000" }).optional(),
 });
@@ -198,6 +216,43 @@ export function requireStorageSettings(
     accessKeyId: config.S3_ACCESS_KEY_ID!,
     secretAccessKey: config.S3_SECRET_ACCESS_KEY!,
     forcePathStyle: config.S3_FORCE_PATH_STYLE,
+  };
+}
+
+/**
+ * RevenueCat, if it is set up: undefined without a secret key (everyone is
+ * on Free). In production, refuses Test Store purchases counting as Plus,
+ * and a secret key without the webhook: without it a refund or a revoked
+ * purchase only reaches this server when the student next buys or restores.
+ */
+export function requireRevenueCatSettings(
+  config: Pick<
+    Env,
+    | "NODE_ENV"
+    | "REVENUECAT_SECRET_KEY"
+    | "REVENUECAT_WEBHOOK_AUTH"
+    | "REVENUECAT_ENTITLEMENT"
+    | "REVENUECAT_ALLOW_SANDBOX"
+    | "REVENUECAT_ALLOW_TEST_STORE"
+  >,
+) {
+  if (config.REVENUECAT_SECRET_KEY === undefined) return undefined;
+  if (config.NODE_ENV === "production") {
+    const problems: string[] = [];
+    if (config.REVENUECAT_ALLOW_TEST_STORE) {
+      problems.push("  REVENUECAT_ALLOW_TEST_STORE: refused in production (anyone can make a Test Store purchase)");
+    }
+    if (!config.REVENUECAT_WEBHOOK_AUTH) {
+      problems.push("  REVENUECAT_WEBHOOK_AUTH: required in production alongside REVENUECAT_SECRET_KEY (see .env.example)");
+    }
+    if (problems.length > 0) throw new Error(`Invalid environment:\n${problems.join("\n")}`);
+  }
+  return {
+    secretKey: config.REVENUECAT_SECRET_KEY,
+    webhookAuth: config.REVENUECAT_WEBHOOK_AUTH,
+    entitlementId: config.REVENUECAT_ENTITLEMENT,
+    allowSandbox: config.REVENUECAT_ALLOW_SANDBOX,
+    allowTestStore: config.REVENUECAT_ALLOW_TEST_STORE,
   };
 }
 

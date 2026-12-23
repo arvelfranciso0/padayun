@@ -13,6 +13,7 @@ import { CONCEPTS_TOOL, SECTIONS_TOOL, SYSTEM_PROMPT } from "../src/analysis/pro
 
 const FILE: Prepared = {
   pageCount: 12,
+  billablePages: 12,
   unit: "page",
   content: { type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" }, cache_control: { type: "ephemeral" } },
 };
