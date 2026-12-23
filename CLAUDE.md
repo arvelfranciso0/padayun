@@ -214,6 +214,13 @@ Two separate layers. Conflating them is a common mistake.
 - Return `429` with `Retry-After`.
 - **Trap:** if `trust proxy` is misconfigured, every request appears to come from the load balancer's IP and one user can exhaust everyone's budget.
 
+**As built (2026-12-23):** `src/middleware/rate-limits.ts`. `identify` looks the session up once, ahead of the limits, and `requireAuth` reuses it. Requests are counted per student when signed in, and per IP otherwise (IPv6 by /56). The limits, each counted separately:
+- `api`: everything under `/api`, 300 a minute.
+- `uploads`: starting an upload, 40 per 15 minutes.
+- `analysis`: asking for analysis, 20 an hour.
+
+A refusal is `429 rate_limited` with `Retry-After` and a human message. The `/api/auth/*` routes keep Better Auth's own per-IP limits, and RevenueCat's webhook is exempt. The counts live in Redis. If Redis is down, `api` and `uploads` let requests through and `analysis` refuses. `createApp` without `rateLimits` limits nothing, which keeps unrelated tests clear of the numbers; `index.ts` always passes them.
+
 ### Layer 2 — product quotas
 
 These are business rules, not abuse controls: free = 1 topic + 20 pages; Plus = unlimited.

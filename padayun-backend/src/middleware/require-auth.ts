@@ -9,8 +9,10 @@ export type SignedIn = Auth["$Infer"]["Session"];
 declare global {
   namespace Express {
     interface Locals {
-      /** Set by requireAuth. */
+      /** Set by requireAuth, or by identify ahead of the rate limits. */
       auth?: SignedIn;
+      /** identify has looked the session up: `auth` is the answer, absent if signed out. */
+      identified?: boolean;
     }
   }
 }
@@ -24,7 +26,9 @@ declare global {
  */
 export function requireAuth(auth: Auth): RequestHandler {
   return async (req, res, next) => {
-    const signedIn = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const signedIn = res.locals.identified
+      ? res.locals.auth
+      : await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
     if (!signedIn) {
       throw new HttpError(401, "unauthenticated", "Log in to continue.");
     }
