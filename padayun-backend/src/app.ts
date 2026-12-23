@@ -12,9 +12,11 @@ import { readAuthBody } from "./middleware/auth-body.js";
 import { clientIp } from "./middleware/client-ip.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requestLog } from "./middleware/request-log.js";
+import { adaptRouter } from "./routes/adapt.js";
 import { analysisRouter } from "./routes/analysis.js";
 import healthRouter from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
+import { createAdaptRepository } from "./repositories/adapt-repository.js";
 import { createAnalysisRepository } from "./repositories/analysis-repository.js";
 import { createMaterialRepository } from "./repositories/material-repository.js";
 import { createPlanRepository } from "./repositories/plan-repository.js";
@@ -23,6 +25,7 @@ import { materialsRouter } from "./routes/materials.js";
 import { plansRouter } from "./routes/plans.js";
 import { readyRouter, type ReadinessChecks } from "./routes/ready.js";
 import { topicsRouter } from "./routes/topics.js";
+import { createAdaptService } from "./services/adapt-service.js";
 import { createAnalysisService } from "./services/analysis-service.js";
 import { createMaterialService } from "./services/material-service.js";
 import { createPlanService } from "./services/plan-service.js";
@@ -113,6 +116,8 @@ export function createApp({
       ...(now && { now }),
     });
     app.use(plansRouter({ auth, plans }));
+    const adaptations = createAdaptService({ adaptations: createAdaptRepository(db), topics: topicRepository, ...(now && { now }) });
+    app.use(adaptRouter({ auth, adaptations }));
     if (storage) {
       const materials = createMaterialService({
         materials: createMaterialRepository(db),

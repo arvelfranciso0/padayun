@@ -35,3 +35,9 @@ export function createDatabase(url: string) {
 }
 
 export type Database = ReturnType<typeof createDatabase>["db"];
+
+/** A transaction, as `db.transaction` hands it over. */
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** What a query can run on: the pool, or a transaction already open. */
+export type Queryable = Database | Transaction;

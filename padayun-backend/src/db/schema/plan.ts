@@ -60,6 +60,12 @@ export const sessionBlock = snakeCase.table(
     parts: integer().notNull().default(1),
     firstConcept: integer(),
     lastConcept: integer(),
+    /**
+     * The earliest night it may move to when the plan is packed again: a
+     * review's spacing, a practice's "not before tomorrow". Null for new
+     * material, which may move to any night after the material before it.
+     */
+    notBefore: date({ mode: "string" }),
     /** When the student finished it, and their own date then. Set once: finishing again changes nothing. */
     completedAt: timestamp({ withTimezone: true }),
     completedOn: date({ mode: "string" }),

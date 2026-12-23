@@ -135,15 +135,24 @@ describe.skipIf(!url)("plans", () => {
       expect((await a.get(`/api/topics/${topicId}`)).body.topic.hasPlan).toBe(true);
     });
 
-    it("builds again in place of the old plan", async () => {
-      await analysedFile([{ title: "Neurons", minutes: 60 }]);
+    it("builds again on the same plan, keeping what's finished and replacing what's left", async () => {
+      await analysedFile([{ title: "Neurons", minutes: 60, concepts: 4 }]);
       const first = (await build()).body.plan;
+      const tonight = first.sessions[0];
+      expect(tonight).toMatchObject({ on: TODAY, type: "learn" });
+      expect((await a.post(`/api/sessions/${tonight.id}/complete`).send({ doneOn: TODAY })).status).toBe(200);
 
       const second = (await build()).body.plan;
 
-      expect(second.id).not.toBe(first.id);
+      expect(second.id).toBe(first.id); // its ratings and adaptations hang off this row
       expect(await database.db.select().from(plan)).toHaveLength(1);
       expect(await database.db.select().from(sessionBlock)).toHaveLength(second.sessions.length);
+      // The finished session is still there, and what it covered isn't planned to be learned again.
+      expect(second.sessions.find((s: { id: string }) => s.id === tonight.id)).toMatchObject({ completedOn: TODAY });
+      const learnedAgain = second.sessions
+        .filter((s: { id: string; type: string }) => s.type === "learn" && s.id !== tonight.id)
+        .flatMap((s: { concepts: { name: string }[] }) => s.concepts.map((c) => c.name));
+      for (const c of tonight.concepts) expect(learnedAgain).not.toContain(c.name);
     });
 
     it("ends with one plan when two builds land at once", async () => {
@@ -379,6 +388,7 @@ describe.skipIf(!url)("plans", () => {
         part: 1,
         parts: planned[0].parts,
         completedOn: null,
+        rating: null,
         topic: { id: topicId, name: "BIO 101 midterm", kind: "exam", deadline: addDays(TODAY, 14) },
         section: { id: expect.any(String), title: "Neurons", fileName: "Handout 3.pdf", pages: { start: 10, end: 20 } },
         concepts: [

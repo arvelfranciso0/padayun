@@ -227,9 +227,9 @@ export default function Analysis() {
           </Txt>
         ) : null}
         {existing && !unchanged && finished > 0 && !build.isPending ? (
-          // Until the feedback loop (milestone 9) knows what's been learned, a rebuild starts over: say so before it happens.
+          // Said before it happens: what a rebuild keeps, and what it plans again.
           <Txt size={13} lh={19} color={p.dim}>
-            {`A rebuild plans every kept section again from tonight. The ${finished === 1 ? 'session' : `${finished} sessions`} you've finished won't carry over.`}
+            {`A rebuild keeps the ${finished === 1 ? 'session' : `${finished} sessions`} you've finished and your ratings, and plans what's left from tonight. What you rated Lost me is learned again.`}
           </Txt>
         ) : null}
         {build.isError ? (

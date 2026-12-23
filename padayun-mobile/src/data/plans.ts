@@ -50,6 +50,8 @@ export type ApiPlan = {
   neededMinutes: number;
   /** The minutes, rest days or sections kept have changed since it was built: building again brings it up to date. */
   stale: boolean;
+  /** Minutes of work the nights left can't hold since the plan last adapted: 0 when it fits, more means Won't fit. */
+  shortBy: number;
   sessions: ApiPlanSession[];
 };
 

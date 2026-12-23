@@ -19,6 +19,7 @@ import {
   StatTile,
   Thumb,
   Txt,
+  WontFitNote,
 } from '@/components/pad';
 import { Radius, SessionTypeColor } from '@/constants/theme';
 import { hoursMinutes } from '@/data/analysis';
@@ -92,6 +93,7 @@ export default function Plan() {
 function PlanScreen({ topic, deadline, plan, onBack }: { topic: TopicView; deadline: string; plan: ApiPlan; onBack: () => void }) {
   const [tab, setTab] = useState<Tab>('Night by night');
   const build = useBuildPlan(topic.id);
+  const openWontFit = () => router.push({ pathname: '/wont-fit', params: { topic: topic.id } });
 
   return (
     <PageScreen
@@ -111,12 +113,15 @@ function PlanScreen({ topic, deadline, plan, onBack }: { topic: TopicView; deadl
             disabled={build.isPending}
             onPress={() => build.mutate()}
           />
+        ) : plan.shortBy > 0 ? (
+          <PrimaryButton label="See the two options" onPress={openWontFit} />
         ) : (
           <PrimaryButton label="See it on the calendar" onPress={() => router.push('/calendar')} />
         )
       }
       contentStyle={{ gap: 18 }}>
       {plan.stale ? <StaleNote error={build.isError ? errorMessage(build.error) : undefined} /> : null}
+      {!plan.stale && plan.shortBy > 0 ? <WontFitNote short={hoursMinutes(plan.shortBy)} onPress={openWontFit} /> : null}
       <PillTabs items={TABS} value={tab} onChange={setTab} />
       {tab === 'Night by night' ? <Nights topic={topic} deadline={deadline} plan={plan} /> : null}
       {tab === 'Sections' ? <Sections plan={plan} /> : null}
