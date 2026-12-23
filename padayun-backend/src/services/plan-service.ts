@@ -6,6 +6,7 @@ import type { AnalysisRepository, SectionRow } from "../repositories/analysis-re
 import type { OwnedSession, PlanRepository, PlanRow, SessionRow, TonightRow } from "../repositories/plan-repository.js";
 import type { TopicRepository, TopicRow } from "../repositories/topic-repository.js";
 import { MINUTES_PER_NIGHT } from "../db/schema/index.js";
+import { planShortBy } from "../scheduler/adapt.js";
 import { type PlanSection, schedule } from "../scheduler/schedule.js";
 import { DEADLINE_SLACK_DAYS } from "./topic-service.js";
 
@@ -17,7 +18,8 @@ const sessionNotFound = () =>
 /** The longest calendar range one request may ask for: a six-week month grid, with room to spare. */
 export const CALENDAR_MAX_DAYS = 93;
 
-export type PlanView = PlanRow & { stale: boolean; sessions: SessionRow[] };
+/** `shortBy`: minutes of work the nights left can't hold, after the plan adapted (Won't fit). 0 when it fits. */
+export type PlanView = PlanRow & { stale: boolean; shortBy: number; sessions: SessionRow[] };
 
 /**
  * Plans: built by the scheduler from the sections a student kept, the
@@ -42,17 +44,7 @@ export function createPlanService({
     return row;
   }
 
-  /**
-   * The student's today, as their device reads it. The server can't know
-   * their time zone, so it takes their word within a day of its own date,
-   * the slack the deadline check allows too.
-   */
-  function checkToday(today: string) {
-    const serverToday = utcDate(now());
-    if (today < addDays(serverToday, -DEADLINE_SLACK_DAYS) || today > addDays(serverToday, DEADLINE_SLACK_DAYS)) {
-      throw new HttpError(400, "bad_today", "Your device’s date looks wrong. Check it’s set to today, then try again.");
-    }
-  }
+  const checkToday = (today: string) => assertToday(today, now());
 
   return {
     /** Builds the topic's plan from today, replacing any it had. Refuses, saying why, when there's no plan to build. */
@@ -72,12 +64,14 @@ export function createPlanService({
 
       const all = await analysis.sections(topicId);
       const kept = keptSections(all);
+      // Building again keeps what's been studied: what's learned is planned only as review.
+      const learned = await plans.learned(topicId);
       const result = schedule({
         from: today,
         deadline: row.deadline,
         restWeekdays: row.restWeekdays,
         minutesPerNight: row.minutesPerNight,
-        sections: kept,
+        sections: kept.map((s) => withProgress(s, learned.get(s.id))),
       });
 
       if (!result.ok) {
@@ -118,7 +112,7 @@ export function createPlanService({
         },
         result.sessions,
       );
-      return { ...saved, stale: false, sessions: await plans.sessions(saved.id) };
+      return view(saved, false, await plans.sessions(saved.id));
     },
 
     /**
@@ -136,7 +130,7 @@ export function createPlanService({
         saved.minutesPerNight !== row.minutesPerNight ||
         saved.restWeekdays.join() !== row.restWeekdays.join() ||
         saved.sectionsKey !== sectionsKey(kept);
-      return { ...saved, stale, sessions: await plans.sessions(saved.id) };
+      return view(saved, stale, await plans.sessions(saved.id));
     },
 
     /**
@@ -182,6 +176,43 @@ export function createPlanService({
 
 export type PlanService = ReturnType<typeof createPlanService>;
 
+function view(saved: PlanRow, stale: boolean, sessions: SessionRow[]): PlanView {
+  return { ...saved, stale, shortBy: planShortBy(sessions, saved.minutesPerNight), sessions };
+}
+
+/**
+ * A section as the scheduler should plan it now: from its first concept
+ * not yet learned, or as review only once every one is (for a section
+ * without concepts, once its Learn minutes are done).
+ */
+export function withProgress(section: PlanSection, progress: { learned: boolean[]; minutes: number } | undefined): PlanSection {
+  if (!progress) return section;
+  const count = section.conceptCount;
+  if (count === 0) return progress.minutes >= section.estimatedMinutes ? { ...section, reviewOnly: true } : section;
+  let offset = 0;
+  while (offset < count && progress.learned[offset]) offset++;
+  if (offset === 0) return section;
+  if (offset === count) return { ...section, reviewOnly: true };
+  return {
+    ...section,
+    conceptOffset: offset,
+    conceptCount: count - offset,
+    estimatedMinutes: Math.max(1, Math.round((section.estimatedMinutes * (count - offset)) / count)),
+  };
+}
+
+/**
+ * The student's today, as their device reads it. The server can't know
+ * their time zone, so it takes their word within a day of its own date,
+ * the slack the deadline check allows too.
+ */
+export function assertToday(today: string, now: Date) {
+  const serverToday = utcDate(now);
+  if (today < addDays(serverToday, -DEADLINE_SLACK_DAYS) || today > addDays(serverToday, DEADLINE_SLACK_DAYS)) {
+    throw new HttpError(400, "bad_today", "Your device’s date looks wrong. Check it’s set to today, then try again.");
+  }
+}
+
 /** The sections the plan is built from: the ones not removed, in reading order. */
 function keptSections(rows: readonly SectionRow[]): PlanSection[] {
   return rows
@@ -190,7 +221,7 @@ function keptSections(rows: readonly SectionRow[]): PlanSection[] {
 }
 
 /** One hash for the kept sections and what they hold: a plan built from different ones is out of date. */
-function sectionsKey(sections: readonly PlanSection[]): string {
+export function sectionsKey(sections: readonly Pick<PlanSection, "id" | "estimatedMinutes" | "conceptCount">[]): string {
   const text = sections.map((s) => `${s.id}:${s.estimatedMinutes}:${s.conceptCount}`).join(",");
   return createHash("sha256").update(text).digest("hex");
 }

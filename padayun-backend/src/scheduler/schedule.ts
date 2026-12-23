@@ -42,8 +42,23 @@ export const FIRST_REVIEW_DAYS = 3;
 
 export type SessionType = "learn" | "review";
 
-/** A kept section, as analysis found it. `conceptCount` 0 means analysis found no concepts in it. */
-export type PlanSection = { id: string; estimatedMinutes: number; conceptCount: number };
+/**
+ * A kept section, as analysis found it. `conceptCount` 0 means analysis
+ * found no concepts in it.
+ *
+ * Planning again after some of it is learned: `conceptOffset` is the first
+ * concept still to learn (the count and minutes are then what's left), and
+ * `reviewOnly` marks a section learned already, so only its review is
+ * planned, due from the first night. Its minutes stay the whole estimate,
+ * which sizes the review.
+ */
+export type PlanSection = {
+  id: string;
+  estimatedMinutes: number;
+  conceptCount: number;
+  conceptOffset?: number;
+  reviewOnly?: boolean;
+};
 
 export type PlanInput = {
   /** The student's today: the first night the plan may use. */
@@ -71,6 +86,8 @@ export type PlannedSession = {
   parts: number;
   firstConcept: number | null;
   lastConcept: number | null;
+  /** A review's due date: packing the plan again may move it later, never earlier. Null for new material. */
+  notBefore: string | null;
 };
 
 export type Schedule =
@@ -93,9 +110,11 @@ export function studyNights(from: string, deadline: string, restWeekdays: readon
   return nights;
 }
 
-/** Total work for these sections, review included, in minutes (§2). */
+/** Total work for these sections, review included, in minutes (§2). A section learned already counts only its review. */
 export function neededMinutes(sections: readonly PlanSection[]): number {
-  return Math.round(sections.reduce((sum, s) => sum + s.estimatedMinutes, 0) * REVIEW_MULTIPLIER);
+  const all = sections.reduce((sum, s) => sum + s.estimatedMinutes, 0);
+  const learned = sections.reduce((sum, s) => sum + (s.reviewOnly ? s.estimatedMinutes : 0), 0);
+  return Math.round(all * REVIEW_MULTIPLIER) - learned;
 }
 
 export function schedule(input: PlanInput): Schedule {
@@ -128,6 +147,14 @@ function pack(input: PlanInput, nights: string[], needed: number, minPiece: numb
   const learn = learnItems(input.sections);
   const reviews = reviewItems(input.sections, needed);
   const packer = new Packer(nights, input.minutesPerNight, minPiece);
+  // A section learned already is due for review from the first night.
+  for (const review of reviews) {
+    if (input.sections[review.sectionIndex]!.reviewOnly) {
+      review.learnedOn = 0;
+      review.due = 0;
+      review.dueOn = nights[0]!;
+    }
+  }
 
   // Night by night: what's due for review first, then new material in order.
   let next = 0;
@@ -144,7 +171,8 @@ function pack(input: PlanInput, nights: string[], needed: number, minPiece: numb
         const review = reviews.find((r) => r.sectionIndex === item.sectionIndex);
         if (review) {
           review.learnedOn = night;
-          review.due = firstNightFrom(nights, addDays(nights[night]!, FIRST_REVIEW_DAYS));
+          review.dueOn = addDays(nights[night]!, FIRST_REVIEW_DAYS);
+          review.due = firstNightFrom(nights, review.dueOn);
         }
       }
     }
@@ -176,7 +204,7 @@ type Item = {
   pieces: { night: number; minutes: number }[];
 };
 type LearnItem = Item & { type: "learn"; lastOfSection: boolean };
-type ReviewItem = Item & { type: "review"; due?: number | undefined; learnedOn?: number };
+type ReviewItem = Item & { type: "review"; due?: number | undefined; dueOn?: string; learnedOn?: number };
 
 /**
  * Each section as Learn sessions: as many as it has concepts, but none
@@ -186,11 +214,12 @@ type ReviewItem = Item & { type: "review"; due?: number | undefined; learnedOn?:
  */
 function learnItems(sections: readonly PlanSection[]): LearnItem[] {
   return sections.flatMap((section, sectionIndex) => {
+    if (section.reviewOnly) return [];
     const concepts = section.conceptCount;
     const count = Math.max(1, Math.min(Math.max(concepts, 1), Math.floor(section.estimatedMinutes / LEARN_SESSION_MIN)));
     const minutes = shareOut(section.estimatedMinutes, count);
     const conceptShares = concepts > 0 ? shareOut(concepts, count) : [];
-    let firstConcept = 0;
+    let firstConcept = section.conceptOffset ?? 0;
     return minutes.map((m, i): LearnItem => {
       const span = conceptShares[i] ?? 0;
       const item: LearnItem = {
@@ -218,7 +247,7 @@ function learnItems(sections: readonly PlanSection[]): LearnItem[] {
  * review is a two-minute stub.
  */
 function reviewItems(sections: readonly PlanSection[], needed: number): ReviewItem[] {
-  const learnTotal = sections.reduce((sum, s) => sum + s.estimatedMinutes, 0);
+  const learnTotal = sections.reduce((sum, s) => sum + (s.reviewOnly ? 0 : s.estimatedMinutes), 0);
   const shares = shareByWeight(
     needed - learnTotal,
     sections.map((s) => s.estimatedMinutes),
@@ -333,11 +362,21 @@ class Packer {
           parts: item.pieces.length,
           firstConcept: item.firstConcept,
           lastConcept: item.lastConcept,
+          notBefore: item.type === "review" ? reviewNotBefore(item as ReviewItem, this.nights[item.pieces[0]!.night]!) : null,
         },
       })),
     );
     return all.sort((a, b) => a.night - b.night || a.order - b.order).map((s) => s.session);
   }
+}
+
+/**
+ * A review's due date, or the night it went on when that's earlier (the
+ * plan was tight, and it was fitted where there was room): packing again
+ * must never move a review that nothing else moved.
+ */
+function reviewNotBefore(review: ReviewItem, firstNight: string): string {
+  return review.dueOn !== undefined && review.dueOn < firstNight ? review.dueOn : firstNight;
 }
 
 /** `total` split into `count` whole shares as even as they go, the first ones taking the remainder. */

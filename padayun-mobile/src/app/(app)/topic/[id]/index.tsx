@@ -16,11 +16,14 @@ import {
   RunwayBar,
   SectionHead,
   SessionCard,
+  StatTile,
   Thumb,
   Txt,
   type RunwayDay,
+  WontFitNote,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
+import { LEVEL_LABEL, useWeakAreas } from '@/data/adapt';
 import { hoursMinutes } from '@/data/analysis';
 import { COVERS, artForSection } from '@/data/images';
 import { type ApiPlan, partLabel, type PlanNight, planNights, SESSION_LABEL, sessionTitle, usePlan } from '@/data/plans';
@@ -213,6 +216,12 @@ function PlannedBody({ topic, deadline }: { topic: TopicView; deadline: Calendar
           </Txt>
         </Pressable>
       ) : null}
+      {!plan.data.stale && plan.data.shortBy > 0 ? (
+        <WontFitNote
+          short={hoursMinutes(plan.data.shortBy)}
+          onPress={() => router.push({ pathname: '/wont-fit', params: { topic: id } })}
+        />
+      ) : null}
 
       {next ? (
         <View style={{ gap: 14 }}>
@@ -243,6 +252,8 @@ function PlannedBody({ topic, deadline }: { topic: TopicView; deadline: Calendar
           </ScrollView>
         </View>
       ) : null}
+
+      <WeakAreas topicId={id} />
 
       <View style={{ gap: 10 }}>
         <SectionHead title="Sections" link="Materials" onLink={() => router.push({ pathname: '/topic/[id]/materials', params: { id } })} />
@@ -379,6 +390,53 @@ function StageNote({ topic }: { topic: TopicView }) {
         <Txt size={13.5} lh={20} color={p.dim}>
           {copy.body}
         </Txt>
+      </View>
+    </View>
+  );
+}
+
+/** How many weak areas to name before counting the rest. */
+const WEAK_SHOWN = 6;
+
+/**
+ * What the student last rated Lost me or Shaky, the worst first (§2, weak
+ * area). Shown only once there's something: a topic nobody has rated yet
+ * has no weak areas, and saying so adds nothing.
+ */
+function WeakAreas({ topicId }: { topicId: string }) {
+  const p = usePalette();
+  const weak = useWeakAreas(topicId);
+  const rows = weak.data ?? [];
+  if (!rows.length) return null;
+
+  const lost = rows.filter((w) => w.confidence === 'lost_me').length;
+  const shaky = rows.length - lost;
+
+  return (
+    <View style={{ gap: 10 }}>
+      <SectionHead title="Weak areas" meta={rows.length === 1 ? '1 concept' : `${rows.length} concepts`} />
+      <View style={{ paddingHorizontal: 20, flexDirection: 'row', gap: 10 }}>
+        <StatTile value={String(lost)} label="Lost me: relearned next" />
+        <StatTile value={String(shaky)} label="Shaky: extra practice" />
+      </View>
+      <View style={{ paddingHorizontal: 20, gap: 8 }}>
+        {rows.slice(0, WEAK_SHOWN).map((w) => (
+          <View
+            key={w.concept.id}
+            style={{ borderRadius: Radius.sm, backgroundColor: p.card, borderWidth: 1, borderColor: p.line, paddingVertical: 12, paddingHorizontal: 16, gap: 2 }}>
+            <Txt role="bodySemi" size={14.5} numberOfLines={2}>
+              {w.concept.name}
+            </Txt>
+            <Txt role="mono" size={10.5} color={p.dim} numberOfLines={1}>
+              {`${LEVEL_LABEL[w.confidence]} · ${w.section.title} · ${shortDay(w.ratedOn)}`}
+            </Txt>
+          </View>
+        ))}
+        {rows.length > WEAK_SHOWN ? (
+          <Txt size={13} color={p.dim} style={{ paddingHorizontal: 2 }}>
+            {`and ${rows.length - WEAK_SHOWN} more`}
+          </Txt>
+        ) : null}
       </View>
     </View>
   );

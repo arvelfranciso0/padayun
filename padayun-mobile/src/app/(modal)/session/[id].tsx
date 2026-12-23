@@ -19,8 +19,9 @@ import {
 import { Elevation, Radius } from '@/constants/theme';
 import { artForSection } from '@/data/images';
 import { SESSION_LABEL } from '@/data/plans';
-import { type ApiConceptCard, type ApiTonightSession, pagesLabel, useFinishSession, useTonight } from '@/data/tonight';
+import { type ApiConceptCard, type ApiTonightSession, feedbackRoute, pagesLabel, useFinishSession, useTonight } from '@/data/tonight';
 import { usePalette } from '@/hooks/use-theme';
+import { today } from '@/lib/calendar-date';
 
 /**
  * Where each open session was left, so stepping out and back in picks up
@@ -88,13 +89,17 @@ function Playing({ session, onClose }: { session: ApiTonightSession; onClose: ()
 
   const next = async () => {
     if (!last) return setIndex(step + 1);
-    if (done) return onClose();
+    // Finished and rated already: nothing more to ask.
+    if (done && session.rating) return onClose();
+    // Finished but not rated (closed before rating last time): straight to the rating.
+    if (done) return router.replace(feedbackRoute(session));
     setSaving(true);
     setFailure(null);
     try {
       await finish(session.id);
       stepOf.delete(session.id);
-      onClose();
+      // On to the rating: replace, so back can't reopen a session already finished.
+      router.replace(feedbackRoute({ ...session, completedOn: today() }));
     } catch {
       setSaving(false);
       setFailure('This phone couldn’t save that the session is done. Try again; if it keeps failing, check the phone has free storage.');
@@ -150,7 +155,7 @@ function Playing({ session, onClose }: { session: ApiTonightSession; onClose: ()
             </Txt>
           </View>
           <PrimaryButton
-            label={saving ? 'Saving…' : !last ? 'Next concept' : done ? 'Back to Tonight' : 'Finish session'}
+            label={saving ? 'Saving…' : !last ? 'Next concept' : done ? (session.rating ? 'Back to Tonight' : 'Rate this session') : 'Finish session'}
             disabled={saving}
             onPress={() => void next()}
           />

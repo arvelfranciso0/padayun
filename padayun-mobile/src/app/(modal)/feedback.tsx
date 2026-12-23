@@ -1,58 +1,108 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
 
-import { Chip, Header, PageScreen, PrimaryButton, SelectableCard, Txt } from '@/components/pad';
+import { Chip, EmptyState, Header, PageScreen, PrimaryButton, SelectableCard, Txt } from '@/components/pad';
 import { Radius } from '@/constants/theme';
-import { CONFIDENCE, HARD_TAGS } from '@/data/fixtures';
+import { CONFIDENCE, HARD_TAGS, type Level } from '@/data/adapt';
+import { SESSION_LABEL, type SessionType } from '@/data/plans';
+import { useRateSession } from '@/data/tonight';
 import { usePalette } from '@/hooks/use-theme';
 
+/** What the player (or Tonight's "Rate it") hands over, so this screen needs no network and no list to find the session in. */
+export type FeedbackParams = { id: string; title: string; type: SessionType; minutes: string; doneOn: string };
+
+const isDate = (v: string | undefined): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
 /**
- * The rating can be applied optimistically; the adaptation it triggers cannot.
- * `replace`, not `push`, so the back gesture can't re-rate this session.
+ * Rating a finished session. The rating is saved on the phone at once and
+ * sent when it can be; what the plan does in answer comes from the server
+ * (§8c). `replace`, not `push`, all along feedback → adapted → wont-fit, so
+ * the back gesture can't rate the same session twice.
  */
 export default function Feedback() {
   const p = usePalette();
-  const [level, setLevel] = useState<number | null>(null);
+  const params = useLocalSearchParams<Partial<FeedbackParams>>();
+  const rate = useRateSession();
+  const [level, setLevel] = useState<Level | null>(null);
   const [tags, setTags] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const close = () => router.replace('/tonight');
 
-  const toggleTag = (t: string) =>
-    setTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
+  if (!params.id) {
+    return (
+      <PageScreen scroll={false} contentStyle={{ justifyContent: 'center' }}>
+        <EmptyState
+          kicker="Rating"
+          head="There’s no session to rate here."
+          body="Finish a session from Tonight, and rate it as it ends."
+          cta="Back to Tonight"
+          onPress={close}
+        />
+      </PageScreen>
+    );
+  }
+  const sessionId = params.id;
+  const type = params.type && params.type in SESSION_LABEL ? SESSION_LABEL[params.type] : null;
+  const minutes = Number(params.minutes);
+
+  const toggleTag = (t: string) => setTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
+
+  const submit = async () => {
+    if (level === null || saving) return;
+    setSaving(true);
+    setFailure(null);
+    try {
+      await rate({ id: sessionId, completedOn: isDate(params.doneOn) ? params.doneOn : null }, { level, hardTags: tags });
+      router.replace({ pathname: '/adapted', params: { session: sessionId } });
+    } catch {
+      setSaving(false);
+      setFailure('This phone couldn’t save your rating. Try again; if it keeps failing, check the phone has free storage.');
+    }
+  };
 
   return (
     <PageScreen
       header={
         <Header
-          title="Session 1 done"
-          subtitle="Learn · 20 min"
+          title="Session done"
+          subtitle={[type, Number.isFinite(minutes) && minutes > 0 ? `${minutes} min` : null].filter(Boolean).join(' · ') || undefined}
           backIcon="close"
-          onBack={() => router.replace('/tonight')}
+          onBack={close}
         />
       }
       footer={
-        <PrimaryButton
-          label={level === null ? 'Pick one to continue' : 'Update my plan'}
-          disabled={level === null}
-          onPress={() => router.replace('/adapted')}
-        />
+        <>
+          {failure ? (
+            <Txt size={13} lh={18} color={p.flare} accessibilityRole="alert" style={{ textAlign: 'center' }}>
+              {failure}
+            </Txt>
+          ) : null}
+          <PrimaryButton
+            label={level === null ? 'Pick one to continue' : saving ? 'Updating your plan…' : 'Update my plan'}
+            disabled={level === null || saving}
+            onPress={submit}
+          />
+        </>
       }
       contentStyle={{ paddingHorizontal: 20, gap: 20 }}>
       <Txt role="display" size={29} lh={34} tracking={-1}>
-        How well do you know neurons now?
+        {params.title ? `How well do you know ${params.title} now?` : 'How well do you know it now?'}
       </Txt>
 
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }} accessibilityRole="radiogroup">
         {CONFIDENCE.map((c) => {
-          const on = level === c.lvl;
+          const on = level === c.level;
           // The two low levels answer in coral: this is a miss, not a win.
-          const warm = c.lvl <= 2;
+          const warm = c.bars <= 2;
 
           return (
             <SelectableCard
-              key={c.lvl}
+              key={c.level}
               selected={on}
               tone={warm ? 'flare' : 'ink'}
-              onPress={() => setLevel(c.lvl)}
+              onPress={() => setLevel(c.level)}
               style={{
                 width: '47.8%',
                 aspectRatio: 1.15,
@@ -69,7 +119,7 @@ export default function Feedback() {
                       height: 8 + i * 4,
                       borderRadius: 999,
                       backgroundColor:
-                        i < c.lvl
+                        i < c.bars
                           ? on
                             ? 'rgba(255,255,255,0.9)'
                             : warm

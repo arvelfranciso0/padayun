@@ -16,9 +16,10 @@ import {
   Txt,
 } from '@/components/pad';
 import { Radius } from '@/constants/theme';
+import { LEVEL_LABEL } from '@/data/adapt';
 import { artForSection } from '@/data/images';
 import { partLabel, SESSION_LABEL, sessionTitle } from '@/data/plans';
-import { type ApiTonightSession, sessionSource, useTonight } from '@/data/tonight';
+import { type ApiTonightSession, feedbackRoute, sessionSource, useTonight } from '@/data/tonight';
 import { useTopics } from '@/data/topics';
 import { usePalette } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/api';
@@ -164,8 +165,15 @@ export default function Tonight() {
                 session={s}
                 n={i + 1}
                 now={now}
-                status={waiting.has(s.id) ? { label: 'Waiting to send', tone: 'dim' } : { label: 'Done', tone: 'ink' }}
-                onPress={() => openSession(s.id)}
+                status={
+                  // Not rated yet: the one thing left to do with it. Rated: what was said, quietly.
+                  !s.rating
+                    ? { label: 'Rate it', tone: 'ink' }
+                    : waiting.has(s.id)
+                      ? { label: 'Waiting to send', tone: 'dim' }
+                      : { label: LEVEL_LABEL[s.rating], tone: 'dim' }
+                }
+                onPress={() => (s.rating ? openSession(s.id) : router.push(feedbackRoute(s)))}
               />
             ))}
           </View>

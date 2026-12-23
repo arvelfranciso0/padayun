@@ -35,6 +35,7 @@ function tonightJson(s: TonightRow) {
     part: s.part,
     parts: s.parts,
     completedOn: s.completedOn,
+    rating: s.rating,
     topic: { id: s.topicId, name: s.topicName, kind: s.topicKind, deadline: s.deadline },
     section: { id: s.sectionId, title: s.sectionTitle, fileName: s.fileName, pages: pages(s.sectionPageStart, s.sectionPageEnd) },
     concepts: s.concepts.map((c) => ({
@@ -60,6 +61,7 @@ function planJson(view: PlanView) {
     restWeekdays: view.restWeekdays,
     neededMinutes: view.neededMinutes,
     stale: view.stale,
+    shortBy: view.shortBy,
     sessions: view.sessions.map((s) => ({
       id: s.id,
       on: s.on,

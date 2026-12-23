@@ -47,3 +47,25 @@ export function LoadError({
     </Card>
   );
 }
+
+/**
+ * A plan that no longer fits (§2, Won't fit): said plainly, in coral, with
+ * the way to the two options. `short` is "1h 20m", as the server's minutes read.
+ */
+export function WontFitNote({ short, onPress }: { short: string; onPress: () => void }) {
+  const p = usePalette();
+
+  return (
+    <View
+      style={{ marginHorizontal: 20, borderRadius: Radius.sm, backgroundColor: p.flareSoft, padding: 14, gap: 6 }}
+      accessibilityRole="summary">
+      <Txt role="bodySemi" size={14} color={p.flare}>
+        This plan no longer fits
+      </Txt>
+      <Txt size={13} lh={19} color={p.dim}>
+        {`${short} of work has nowhere to go before the deadline. Raise the minutes a night, or cut sections. The deadline stays put.`}
+      </Txt>
+      <GhostButton label="See the two options" onPress={onPress} />
+    </View>
+  );
+}
